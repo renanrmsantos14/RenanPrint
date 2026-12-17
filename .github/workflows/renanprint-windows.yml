@@ -116,6 +116,8 @@ jobs:
         shell: pwsh
         run: |
           $work = $env:RENANPRINT_WORK_ROOT
+          # The script downloads the source archive next to SourceDirectory but does not create it.
+          New-Item -ItemType Directory -Force -Path (Join-Path $work 'qt-src') | Out-Null
           $arguments = @{
             InstallPrefix = $env:QT_PREFIX
             Architecture = 'x64'
