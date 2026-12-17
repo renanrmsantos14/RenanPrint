@@ -37,7 +37,8 @@ foreach ($url in $downloads) {
     $file = Join-Path $temp (Split-Path $url -Leaf)
     Write-Host "Downloading $(Split-Path $url -Leaf)"
     Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
-    $expected = ((Invoke-WebRequest -Uri "$url.sha1" -UseBasicParsing).Content.Trim() -split '\s+')[0]
+    Invoke-WebRequest -Uri "$url.sha1" -OutFile "$file.sha1" -UseBasicParsing
+    $expected = ((Get-Content -Raw "$file.sha1").Trim() -split '\s+')[0]
     $actual = (Get-FileHash -Algorithm SHA1 $file).Hash
     if ($actual -ne $expected) { throw "SHA1 mismatch for $file" }
     & 7z x -y -bso0 -bsp0 "-o$Destination" $file
