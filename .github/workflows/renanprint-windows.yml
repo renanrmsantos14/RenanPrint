@@ -1,6 +1,6 @@
 name: RenanPrint Windows x64
 
-# Fast CI build of the RenanPrint fork: prebuilt shared Qt (aqtinstall), dynamic
+# Fast CI build of the RenanPrint fork: prebuilt shared Qt (official archives), dynamic
 # vcpkg triplet with binary caching, Ninja + sccache for C++, rust-cache for Cargo.
 # Only the snow_shot application is built (no tests, benchmarks, Mini, LTO or
 # upstream packaging); the install tree is deployed with windeployqt and wrapped
@@ -46,16 +46,22 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Install Qt ${{ env.QT_VERSION }} (prebuilt, shared)
-        uses: jurplel/install-qt-action@v4
+      - name: Restore Qt cache
+        id: qt-cache
+        uses: actions/cache@v4
         with:
-          version: ${{ env.QT_VERSION }}
-          host: windows
-          target: desktop
-          arch: win64_msvc2022_64
-          dir: ${{ runner.temp }}
-          cache: true
-          setup-python: false
+          path: ${{ runner.temp }}\Qt\${{ env.QT_VERSION }}\msvc2022_64
+          key: qt-${{ env.QT_VERSION }}-msvc2022_64-${{ hashFiles('.github/scripts/renanprint-install-qt.ps1') }}
+      - name: Install Qt ${{ env.QT_VERSION }} (prebuilt, shared)
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./.github/scripts/renanprint-install-qt.ps1 -Version $env:QT_VERSION -Destination "$env:RUNNER_TEMP\Qt\$env:QT_VERSION\msvc2022_64"
+      - name: Export Qt location
+        shell: pwsh
+        run: |
+          $root = "$env:RUNNER_TEMP\Qt\$env:QT_VERSION\msvc2022_64"
+          "QT_ROOT_DIR=$root" >> $env:GITHUB_ENV
+          "$root\bin" >> $env:GITHUB_PATH
       - uses: mozilla-actions/sccache-action@v0.0.9
       - uses: Swatinem/rust-cache@v2
         with:
