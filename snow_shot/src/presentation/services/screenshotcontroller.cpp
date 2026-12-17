@@ -901,6 +901,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     std::shared_ptr<snow_shot::presentation::LiveWindowSource> m_livePinInitializing;
     QSet<quint64> m_activeImageExports;
     ScreenshotController::ImageEditingPresenter m_imageEditingPresenter;
+    ScreenshotController::SilentCopyNotifier m_silentCopyNotifier;
     std::shared_ptr<ScreenshotExportArtifact> m_imageEditingArtifact;
     quint64 m_imageEditingExportGeneration = 0;
     std::function<void()> m_cancelSaveDialog;
@@ -5478,6 +5479,10 @@ void ScreenshotController::setImageEditingPresenter(ImageEditingPresenter presen
     m_impl->m_imageEditingPresenter = std::move(presenter);
 }
 
+void ScreenshotController::setSilentCopyNotifier(SilentCopyNotifier notifier) {
+    m_impl->m_silentCopyNotifier = std::move(notifier);
+}
+
 void ScreenshotController::Impl::cancelNativeImageDialog() {
     if (auto cancel = std::exchange(m_cancelNativeImageDialog, {}))
         cancel();
@@ -6577,8 +6582,24 @@ void ScreenshotController::Impl::exportArtifact(
         const bool success = result.succeeded();
         const bool reportInCapture =
             feedback == ActionFeedback::Capture && impl.imageExportNotificationCurrent(generation);
-        if (feedback == ActionFeedback::Desktop)
-            impl.showDesktopActionResult(CaptureAction::Copy, result);
+        if (feedback == ActionFeedback::Desktop) {
+            if (success && impl.m_silentCopyNotifier && !impl.m_shuttingDown) {
+                // RenanPrint: a clickable system notification carries the copied image.
+                const bool requested = artifact->requestImage(
+                    receiver, [receiver](ScreenshotExportImageResult copied) {
+                        if (!receiver || !receiver->m_impl || receiver->m_impl->m_shuttingDown)
+                            return;
+                        auto& notifying = *receiver->m_impl;
+                        if (!copied.succeeded() || !notifying.m_silentCopyNotifier ||
+                            !notifying.m_silentCopyNotifier(std::move(copied.image)))
+                            showSilentResult(true, captureActionMessage(CaptureAction::Copy, true));
+                    });
+                if (!requested)
+                    impl.showDesktopActionResult(CaptureAction::Copy, result);
+            } else {
+                impl.showDesktopActionResult(CaptureAction::Copy, result);
+            }
+        }
         if (!receiver)
             return;
         impl.completeCopyExport(success, generation, historySource, historyCandidate, artifact);

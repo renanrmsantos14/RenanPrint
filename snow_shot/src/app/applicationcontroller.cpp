@@ -253,6 +253,15 @@ class ApplicationController::Impl {
             [](const QString& path) {
                 static_cast<void>(presentation::recording::revealScreenRecordingFile(path));
             });
+        QObject::connect(&systemTray, &presentation::SystemTrayController::copiedCaptureActivated,
+                         &q, [this]() {
+                             if (lastCopiedCapture.isNull())
+                                 return;
+                             static_cast<void>(actionGate.dispatch([this] {
+                                 ensureImageEditingWindowCoordinator().presentSource(
+                                     ScreenshotExportSource::fromImage(lastCopiedCapture));
+                             }));
+                         });
         QObject::connect(&systemTray, &presentation::SystemTrayController::exitRequested, &q, []() {
             if (storage::ApplicationStorage::instance().directoryChanging())
                 return;
@@ -1566,6 +1575,13 @@ class ApplicationController::Impl {
             screenshotController->setPrepareCaptureAcquisition([this] {
                 return floatingToolbar.beginCaptureActivity(QStringLiteral("selection"));
             });
+            screenshotController->setSilentCopyNotifier([this](QImage image) {
+                if (!systemTray.isEnabled() || image.isNull())
+                    return false;
+                lastCopiedCapture = std::move(image);
+                systemTray.showCaptureCopiedMessage();
+                return true;
+            });
             screenshotController->setImageEditingPresenter(
                 [this](QImage image, std::function<void(bool)> completion) {
                     bool presented = false;
@@ -2442,6 +2458,8 @@ class ApplicationController::Impl {
     // These services outlive the disposable configuration window.
     presentation::PinnedWindowGroupManager groupManager;
     presentation::SystemTrayController systemTray;
+    // RenanPrint: last silently copied screenshot, opened when its notification is clicked.
+    QImage lastCopiedCapture;
     presentation::FloatingToolbarController floatingToolbar;
     ApplicationActionGate actionGate{[this, lifetime = QPointer<ApplicationController>(&q)] {
         return lifetime && actionsAvailable();

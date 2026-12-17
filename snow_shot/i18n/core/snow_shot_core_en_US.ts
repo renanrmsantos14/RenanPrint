@@ -957,6 +957,14 @@
             <translation>Capture</translation>
         </message>
         <message>
+            <source>Click to open it in the image editor.</source>
+            <translation>Click to open it in the image editor.</translation>
+        </message>
+        <message>
+            <source>Screenshot copied</source>
+            <translation>Screenshot copied</translation>
+        </message>
+        <message>
             <source>Update</source>
             <translation>Update</translation>
         </message>

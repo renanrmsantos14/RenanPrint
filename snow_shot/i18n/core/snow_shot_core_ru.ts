@@ -957,6 +957,14 @@
             <translation>Захват</translation>
         </message>
         <message>
+            <source>Click to open it in the image editor.</source>
+            <translation>Нажмите, чтобы открыть в редакторе изображений.</translation>
+        </message>
+        <message>
+            <source>Screenshot copied</source>
+            <translation>Снимок скопирован</translation>
+        </message>
+        <message>
             <source>Update</source>
             <translation>Обновить</translation>
         </message>
