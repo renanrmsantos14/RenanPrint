@@ -55,7 +55,7 @@ jobs:
         if: steps.key.outputs.exists != '1'
         shell: pwsh
         run: |
-          $qt = (Get-Content -Raw scripts/qt-toolchain.json | ConvertFrom-Json).version
+          $qt = (Get-Content -Raw scripts/qt-toolchain.json | ConvertFrom-Json).qtVersion
           ./.github/scripts/renanprint-install-qt.ps1 -Version $qt -Destination "$env:RUNNER_TEMP\deps\qt"
       - name: Bootstrap vcpkg and Rust toolchains
         if: steps.key.outputs.exists != '1'
