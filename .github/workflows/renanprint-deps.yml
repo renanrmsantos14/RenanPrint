@@ -61,19 +61,51 @@ jobs:
         if: steps.key.outputs.exists != '1'
         shell: pwsh
         run: ./scripts/bootstrap.ps1 -Architecture x64 -VcpkgVariants Dynamic -SkipDependencyInstall -SkipQtValidation
+      - name: Restore vcpkg binary cache
+        if: steps.key.outputs.exists != '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bin
+          key: renanprint-vcpkg-bin-${{ github.run_id }}
+          restore-keys: renanprint-vcpkg-bin-
       - name: Install vcpkg dependencies (release only)
         if: steps.key.outputs.exists != '1'
         shell: pwsh
+        env:
+          # Per-port binary cache: when a key change touches only a few ports,
+          # the unchanged ones are restored instead of rebuilt.
+          VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-bin,readwrite
         run: |
-          # The CI build is Release-only, so skip the debug half of every port; Crashpad
-          # keeps the triplet's dynamic CRT because it links into the /MD application.
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\vcpkg-bin" | Out-Null
+          # The CI build is Release-only, so skip the debug half of every port. SNOW_TRIPLET_CRT
+          # stops crashpad/opencv4/minizip-ng from forcing /MT: everything links into the /MD app.
           $triplets = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\triplets"
           $original = (Resolve-Path cmake/vcpkg-overlay-triplets/x64-windows.cmake).Path.Replace('\', '/')
-          "include(`"$original`")`nset(VCPKG_BUILD_TYPE release)`nset(SNOW_CRASHPAD_TRIPLET_CRT ON)" |
+          "include(`"$original`")`nset(VCPKG_BUILD_TYPE release)`nset(SNOW_TRIPLET_CRT ON)" |
             Set-Content -Encoding utf8 (Join-Path $triplets 'x64-windows.cmake')
           ./.github/scripts/renanprint-configure.ps1 -ManifestInstall -BuildDir build/deps `
             -QtRoot "$env:RUNNER_TEMP\deps\qt" -InstalledDir "$env:RUNNER_TEMP\deps\vcpkg" `
             -TripletDir $triplets.FullName
+      - name: Save vcpkg binary cache
+        if: always() && steps.key.outputs.exists != '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bin
+          key: renanprint-vcpkg-bin-${{ github.run_id }}
+      - name: Check that every static library uses the dynamic CRT
+        if: steps.key.outputs.exists != '1'
+        shell: pwsh
+        run: |
+          # The application is /MD; any /MT object only fails at the final link,
+          # ~50 min into the build job. Catch it here in minutes instead.
+          $libs = Get-ChildItem "$env:RUNNER_TEMP\deps\vcpkg" -Recurse -Filter *.lib |
+            Where-Object { $_.FullName -notmatch '\\debug\\' }
+          $bad = $libs | ForEach-Object -ThrottleLimit 12 -Parallel {
+            $out = & dumpbin /nologo /directives $_.FullName 2>&1 | Out-String
+            if ($out -match '(?i)/DEFAULTLIB:"?LIBCMT|RuntimeLibrary=MT_Static') { $_.FullName }
+          }
+          "Checked $($libs.Count) libraries"
+          if ($bad) { $bad | ForEach-Object { "::error::static CRT (/MT) in $_" }; throw "$(@($bad).Count) libraries use the static CRT" }
       - name: Publish bundle
         if: steps.key.outputs.exists != '1'
         shell: pwsh

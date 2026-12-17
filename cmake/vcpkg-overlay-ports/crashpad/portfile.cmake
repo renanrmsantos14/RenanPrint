@@ -3,9 +3,9 @@
 # the variables entering those literals (the workspace chainload adds SDK paths).
 set(_snow_upstream "${VCPKG_ROOT_DIR}/ports/crashpad")
 # Snow's Windows executables and OCR runtime use the static CRT. A triplet may set
-# SNOW_CRASHPAD_TRIPLET_CRT to keep its own CRT (the dynamic-Qt CI build links
+# SNOW_TRIPLET_CRT to keep its own CRT (the dynamic-Qt CI build links
 # Crashpad into /MD binaries).
-if(VCPKG_TARGET_IS_WINDOWS AND NOT SNOW_CRASHPAD_TRIPLET_CRT)
+if(VCPKG_TARGET_IS_WINDOWS AND NOT SNOW_TRIPLET_CRT)
     set(VCPKG_CRT_LINKAGE static)
 endif()
 file(READ "${_snow_upstream}/portfile.cmake" _snow_port)
