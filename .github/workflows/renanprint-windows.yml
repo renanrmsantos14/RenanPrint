@@ -1,7 +1,8 @@
 name: RenanPrint Windows x64
 
-# Fast CI build of the RenanPrint fork: prebuilt shared Qt (official archives), dynamic
-# vcpkg triplet with binary caching, Ninja + sccache for C++, rust-cache for Cargo.
+# Fast CI build of the RenanPrint fork. Dependencies (release-only dynamic vcpkg
+# tree + shared Qt) come prebuilt from the "deps-<key>" release produced by
+# renanprint-deps.yml; C++ uses Ninja + sccache and Cargo uses rust-cache.
 # Only the snow_shot application is built (no tests, benchmarks, Mini, LTO or
 # upstream packaging); the install tree is deployed with windeployqt and wrapped
 # in a small NSIS installer plus a portable zip.
@@ -19,49 +20,75 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  QT_VERSION: '6.12.0'
   BUILD_DIR: build/rp
-  VCPKG_BINARY_CACHE: ${{ github.workspace }}\.vcpkg-binary-cache
   VCPKG_DISABLE_METRICS: '1'
   SCCACHE_GHA_ENABLED: 'true'
   CARGO_INCREMENTAL: '0'
 
 jobs:
+  deps-key:
+    name: Resolve dependency bundle
+    runs-on: ubuntu-latest
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      exists: ${{ steps.key.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look up deps release
+        id: key
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $key = & ./.github/scripts/renanprint-deps-key.ps1
+          "key=$key" >> $env:GITHUB_OUTPUT
+          gh release view "deps-$key" --repo $env:GITHUB_REPOSITORY *> $null
+          "exists=$([int]($LASTEXITCODE -eq 0))" >> $env:GITHUB_OUTPUT
+          $global:LASTEXITCODE = 0
+          "Deps key: $key"
+
+  deps:
+    name: Build dependency bundle
+    needs: deps-key
+    if: needs.deps-key.outputs.exists != '1'
+    uses: ./.github/workflows/renanprint-deps.yml
+    permissions:
+      contents: write
+
   build:
     name: Build and package installer
+    needs: [deps-key, deps]
+    if: ${{ !cancelled() && needs.deps-key.result == 'success' && (needs.deps.result == 'success' || needs.deps.result == 'skipped') }}
     runs-on: windows-2025-vs2026
-    timeout-minutes: 240
+    timeout-minutes: 90
     outputs:
       version: ${{ steps.collect.outputs.version }}
     steps:
-      # vcpkg applies overlay patches with git apply; CRLF checkouts corrupt their blank context lines.
       - name: Keep LF line endings
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - name: Download dependency bundle
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ needs.deps-key.outputs.key }}
+        run: |
+          gh release download "deps-$env:KEY" --repo $env:GITHUB_REPOSITORY --pattern 'renanprint-deps-x64.7z' --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { throw "deps-$env:KEY bundle download failed ($LASTEXITCODE)" }
+          & 7z x -y -bso0 -bsp0 "-o$env:RUNNER_TEMP\deps" "$env:RUNNER_TEMP\renanprint-deps-x64.7z"
+          if ($LASTEXITCODE) { throw "7z failed ($LASTEXITCODE)" }
+          Remove-Item "$env:RUNNER_TEMP\renanprint-deps-x64.7z"
+          $qt = "$env:RUNNER_TEMP/deps/qt".Replace('\', '/')
+          "QT_ROOT_DIR=$qt" >> $env:GITHUB_ENV
+          "$qt/bin" >> $env:GITHUB_PATH
       - name: Prepare toolchain
         shell: pwsh
         run: ./.github/scripts/renanprint-ci-toolchain.ps1 -Nsis
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Restore Qt cache
-        id: qt-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}\Qt\${{ env.QT_VERSION }}\msvc2022_64
-          key: qt-${{ env.QT_VERSION }}-msvc2022_64-${{ hashFiles('.github/scripts/renanprint-install-qt.ps1') }}
-      - name: Install Qt ${{ env.QT_VERSION }} (prebuilt, shared)
-        if: steps.qt-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: ./.github/scripts/renanprint-install-qt.ps1 -Version $env:QT_VERSION -Destination "$env:RUNNER_TEMP\Qt\$env:QT_VERSION\msvc2022_64"
-      - name: Export Qt location
-        shell: pwsh
-        run: |
-          $root = "$env:RUNNER_TEMP\Qt\$env:QT_VERSION\msvc2022_64"
-          "QT_ROOT_DIR=$($root -replace '\\', '/')" >> $env:GITHUB_ENV
-          "$root\bin" >> $env:GITHUB_PATH
       - uses: mozilla-actions/sccache-action@v0.0.9
       - uses: Swatinem/rust-cache@v2
         with:
@@ -70,66 +97,12 @@ jobs:
             snow-crates -> ../build/rp/cargo
             snow_rust_ffi -> ../build/rp/cargo
             snow_shot/rust/snow-shot-mcp -> ../../../build/rp/cargo
-      - name: vcpkg cache key
-        id: keys
-        shell: pwsh
-        run: |
-          "vcpkg=vcpkg-bin-x64-dynamic-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/vcpkg-overlay-ports/**', 'cmake/vcpkg-overlay-triplets/**', 'cmake/vcpkg-windows-triplet-environment.cmake', 'cmake/vcpkg-msvc-*.cmake', 'scripts/bootstrap.ps1') }}" >> $env:GITHUB_OUTPUT
-      - name: Restore vcpkg binary cache
-        id: vcpkg-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: .vcpkg-binary-cache
-          key: ${{ steps.keys.outputs.vcpkg }}
-          restore-keys: vcpkg-bin-x64-dynamic-
       - name: Bootstrap vcpkg and Rust toolchains
         shell: pwsh
-        run: ./scripts/bootstrap.ps1 -Architecture x64 -VcpkgVariants Dynamic -SkipDependencyInstall -SkipQtValidation
-      - name: Configure (installs vcpkg dependencies)
+        run: ./scripts/bootstrap.ps1 -Architecture x64 -VcpkgVariants Dynamic -SkipDependencyInstall -SkipVcpkgInstall -SkipQtValidation
+      - name: Configure
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path $env:VCPKG_BINARY_CACHE | Out-Null
-          $env:VCPKG_BINARY_SOURCES = "clear;files,$env:VCPKG_BINARY_CACHE,readwrite"
-          $env:VCPKG_ROOT = "$PWD/.tools/vcpkg"
-          $overlays = (Get-ChildItem cmake/vcpkg-overlay-ports -Directory |
-            Where-Object { Test-Path (Join-Path $_.FullName 'portfile.cmake') } |
-            ForEach-Object { $_.FullName.Replace('\', '/') }) -join ';'
-          cmake -S . -B $env:BUILD_DIR -G Ninja `
-            -DCMAKE_BUILD_TYPE=Release `
-            "-DCMAKE_TOOLCHAIN_FILE=$PWD/.tools/vcpkg/scripts/buildsystems/vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows `
-            "-DVCPKG_INSTALLED_DIR=$PWD/.tools/vcpkg/installed/dynamic" `
-            "-DVCPKG_OVERLAY_PORTS=$overlays" `
-            "-DVCPKG_OVERLAY_TRIPLETS=$PWD/cmake/vcpkg-overlay-triplets" `
-            -DVCPKG_MANIFEST_INSTALL=ON `
-            -DVCPKG_MANIFEST_FEATURES=snow-shot `
-            "-DQt6_DIR=$env:QT_ROOT_DIR/lib/cmake/Qt6" `
-            "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" `
-            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
-            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
-            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL `
-            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=OFF `
-            -DSNOW_APPS_ENABLE_RELEASE_OPTIMIZATION=OFF `
-            -DSNOW_APPS_ENABLE_RELEASE_SIZE_OPTIMIZATION=OFF `
-            -DSNOW_APPS_STRICT_COMPILE=ON `
-            -DSNOW_APPS_BUILD_TESTS=OFF `
-            -DSNOW_APPS_BUILD_BENCHMARKS=OFF `
-            -DSNOW_APPS_BUILD_SNOW_SHOT=ON `
-            -DSNOW_APPS_BUILD_SNOW_SHOT_MINI=OFF `
-            -DSNOW_APPS_RELEASE_STATIC=OFF `
-            -DSNOW_APPS_QT_STATIC=OFF `
-            -DSNOW_APPS_PACKAGE_SNOW_SHOT=OFF `
-            -DSNOW_RUST_RELEASE_PROFILE=release-fast `
-            -DSNOW_APPS_API_BASE_URL=https://snowshot.top `
-            -DSNOW_APPS_FREE_TRANSLATION_API_BASE_URL=https://index-translate.bilibili.com/v1 `
-            -DSNOW_IMAGE_PROFILE=redistributable
-          if ($LASTEXITCODE) { throw "CMake configure failed ($LASTEXITCODE)" }
-      - name: Save vcpkg binary cache
-        if: always() && steps.vcpkg-cache.outputs.cache-hit != 'true' && hashFiles('.vcpkg-binary-cache/**') != ''
-        uses: actions/cache/save@v4
-        with:
-          path: .vcpkg-binary-cache
-          key: ${{ steps.keys.outputs.vcpkg }}
+        run: ./.github/scripts/renanprint-configure.ps1 -QtRoot $env:QT_ROOT_DIR -InstalledDir "$env:RUNNER_TEMP\deps\vcpkg"
       - name: Build snow_shot
         shell: pwsh
         run: |
@@ -181,8 +154,6 @@ jobs:
           name: renanprint-build-logs
           path: |
             build/rp/CMakeFiles/*.log
-            build/rp/vcpkg-manifest-install.log
-            .tools/vcpkg/buildtrees/**/*.log
           if-no-files-found: ignore
 
   release:

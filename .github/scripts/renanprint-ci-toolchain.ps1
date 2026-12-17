@@ -32,11 +32,13 @@ if ($bigDrive -ne $workspaceDrive -and $workspaceFree -lt 80GB) {
     }
 }
 
-# Rust: the repository requires a recent stable toolchain for x64 MSVC.
+# Rust: pin the repository's declared minimum. The code builds with -Dwarnings, and
+# newer stable releases deprecate APIs it still uses (e.g. AtomicU64::fetch_update).
+$rust = (Get-Content -Raw (Join-Path $repoRoot 'scripts/build-toolchain.json') | ConvertFrom-Json).rustMinimum
 & rustup set profile minimal
-& rustup toolchain install stable --no-self-update
-if ($LASTEXITCODE) { throw 'rustup could not install the stable toolchain.' }
-& rustup default stable
+& rustup toolchain install $rust --no-self-update
+if ($LASTEXITCODE) { throw "rustup could not install Rust $rust." }
+& rustup default $rust
 & rustc -vV
 
 # CMake: the Visual Studio 2026 generator needs CMake 4.2 or newer.
