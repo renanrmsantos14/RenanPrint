@@ -32,6 +32,9 @@ jobs:
     outputs:
       key: ${{ steps.keys.outputs.vcpkg }}
     steps:
+      # vcpkg applies overlay patches with git apply; CRLF checkouts corrupt their blank context lines.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           submodules: recursive
@@ -78,6 +81,9 @@ jobs:
     outputs:
       key: ${{ steps.keys.outputs.qt }}
     steps:
+      # vcpkg applies overlay patches with git apply; CRLF checkouts corrupt their blank context lines.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           submodules: recursive
@@ -142,6 +148,9 @@ jobs:
     outputs:
       version: ${{ steps.collect.outputs.version }}
     steps:
+      # vcpkg applies overlay patches with git apply; CRLF checkouts corrupt their blank context lines.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           submodules: recursive
