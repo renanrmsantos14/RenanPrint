@@ -2,7 +2,7 @@
 param([switch]$Nsis)
 
 # Prepares a hosted windows-2025-vs2026 runner for the repository build scripts:
-# disk layout, Rust, CMake 4.2+, libclang and (optionally) NSIS.
+# disk layout, Rust, CMake 4.2+, Ninja, libclang and (optionally) NSIS.
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 
@@ -53,6 +53,14 @@ if (-not $cmakeOk) {
     $env:Path = "$scripts;$env:Path"
 }
 & cmake --version | Select-Object -First 1
+
+# Ninja drives the sccache-wrapped MSVC build.
+if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+    & python -m pip install --disable-pip-version-check --quiet ninja
+    if ($LASTEXITCODE) { throw 'Ninja could not be installed.' }
+    $scripts = & python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+    $scripts | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+}
 
 # libclang for Rust bindgen.
 foreach ($candidate in @("$env:ProgramFiles\LLVM\bin")) {

@@ -1,10 +1,10 @@
 name: RenanPrint Windows x64
 
-# Builds the RenanPrint fork with the repository's own scripts (bootstrap.ps1,
-# build-static-qt.ps1, package-snow-shot.ps1) and publishes the NSIS installer.
-# The heavy toolchain (static vcpkg dependencies and static Qt) is split into
-# cached jobs so that each one fits in the 6 h hosted-runner limit and later
-# runs only rebuild the application.
+# Fast CI build of the RenanPrint fork: prebuilt shared Qt (aqtinstall), dynamic
+# vcpkg triplet with binary caching, Ninja + sccache for C++, rust-cache for Cargo.
+# Only the snow_shot application is built (no tests, benchmarks, Mini, LTO or
+# upstream packaging); the install tree is deployed with windeployqt and wrapped
+# in a small NSIS installer plus a portable zip.
 
 on:
   push:
@@ -20,133 +20,17 @@ concurrency:
 
 env:
   QT_VERSION: '6.12.0'
-  QT_PREFIX: .tools/qt/6.12.0/msvc-x64-static
+  BUILD_DIR: build/rp
   VCPKG_BINARY_CACHE: ${{ github.workspace }}\.vcpkg-binary-cache
   VCPKG_DISABLE_METRICS: '1'
+  SCCACHE_GHA_ENABLED: 'true'
+  CARGO_INCREMENTAL: '0'
 
 jobs:
-  vcpkg:
-    name: Static vcpkg dependencies
-    runs-on: windows-2025-vs2026
-    timeout-minutes: 350
-    outputs:
-      key: ${{ steps.keys.outputs.vcpkg }}
-    steps:
-      # vcpkg applies overlay patches with git apply; CRLF checkouts corrupt their blank context lines.
-      - name: Keep LF line endings
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: Prepare toolchain
-        shell: pwsh
-        run: ./.github/scripts/renanprint-ci-toolchain.ps1
-      - id: keys
-        name: Compute cache keys
-        shell: pwsh
-        run: |
-          "vcpkg=vcpkg-bin-x64-static-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/vcpkg-overlay-ports/**', 'cmake/vcpkg-overlay-triplets/**', 'scripts/bootstrap.ps1', 'scripts/build-toolchain.json') }}" >> $env:GITHUB_OUTPUT
-      - name: Restore vcpkg binary cache
-        id: cache
-        uses: actions/cache/restore@v4
-        with:
-          path: .vcpkg-binary-cache
-          key: ${{ steps.keys.outputs.vcpkg }}
-          restore-keys: vcpkg-bin-x64-static-
-      - name: Install static vcpkg dependencies
-        if: steps.cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $env:VCPKG_BINARY_SOURCES = "clear;files,$env:VCPKG_BINARY_CACHE,readwrite"
-          ./scripts/bootstrap.ps1 -Architecture x64 -VcpkgVariants Static -SkipQtValidation
-      - name: Save vcpkg binary cache
-        if: success() && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .vcpkg-binary-cache
-          key: ${{ steps.keys.outputs.vcpkg }}
-      - name: Save partial vcpkg binary cache
-        # A timed-out or failed first run resumes from the packages it already built.
-        if: (failure() || cancelled()) && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .vcpkg-binary-cache
-          key: ${{ steps.keys.outputs.vcpkg }}-partial-${{ github.run_id }}-${{ github.run_attempt }}
-
-  qt:
-    name: Static Qt
-    needs: vcpkg
-    runs-on: windows-2025-vs2026
-    timeout-minutes: 350
-    outputs:
-      key: ${{ steps.keys.outputs.qt }}
-    steps:
-      # vcpkg applies overlay patches with git apply; CRLF checkouts corrupt their blank context lines.
-      - name: Keep LF line endings
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: Prepare toolchain
-        shell: pwsh
-        run: ./.github/scripts/renanprint-ci-toolchain.ps1
-      - id: keys
-        name: Compute cache keys
-        shell: pwsh
-        run: |
-          "qt=qt-static-x64-${{ env.QT_VERSION }}-${{ hashFiles('scripts/qt-toolchain.json', 'scripts/static-qt-features.json', 'scripts/build-static-qt.ps1', 'scripts/*.patch', 'scripts/build-toolchain.json') }}" >> $env:GITHUB_OUTPUT
-      - name: Restore static Qt
-        id: cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.QT_PREFIX }}
-          key: ${{ steps.keys.outputs.qt }}
-      - name: Restore vcpkg binary cache
-        uses: actions/cache/restore@v4
-        with:
-          path: .vcpkg-binary-cache
-          key: ${{ needs.vcpkg.outputs.key }}
-          fail-on-cache-miss: true
-      - name: Install static vcpkg dependencies (from cache)
-        shell: pwsh
-        run: |
-          $env:VCPKG_BINARY_SOURCES = "clear;files,$env:VCPKG_BINARY_CACHE,read"
-          ./scripts/bootstrap.ps1 -Architecture x64 -VcpkgVariants Static -SkipQtValidation
-      - name: Build or validate static Qt
-        shell: pwsh
-        run: |
-          $work = $env:RENANPRINT_WORK_ROOT
-          # The script downloads the source archive next to SourceDirectory but does not create it.
-          New-Item -ItemType Directory -Force -Path (Join-Path $work 'qt-src') | Out-Null
-          $arguments = @{
-            InstallPrefix = $env:QT_PREFIX
-            Architecture = 'x64'
-            Configuration = 'Release'
-            Parallelism = [Environment]::ProcessorCount
-            SourceDirectory = (Join-Path $work "qt-src/qt-everywhere-src-$env:QT_VERSION")
-            BuildDirectory = (Join-Path $work 'qt-build')
-          }
-          try {
-            ./scripts/build-static-qt.ps1 @arguments
-            if ($LASTEXITCODE) { throw "build-static-qt.ps1 exited with $LASTEXITCODE" }
-          } catch {
-            if (-not (Test-Path -LiteralPath $env:QT_PREFIX)) { throw }
-            Write-Warning "Cached Qt kit rejected ($($_.Exception.Message)); rebuilding."
-            ./scripts/build-static-qt.ps1 @arguments -Force
-            if ($LASTEXITCODE) { throw "build-static-qt.ps1 exited with $LASTEXITCODE" }
-          }
-      - name: Save static Qt
-        if: success() && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.QT_PREFIX }}
-          key: ${{ steps.keys.outputs.qt }}
-
   build:
     name: Build and package installer
-    needs: [vcpkg, qt]
     runs-on: windows-2025-vs2026
-    timeout-minutes: 350
+    timeout-minutes: 240
     outputs:
       version: ${{ steps.collect.outputs.version }}
     steps:
@@ -159,40 +43,124 @@ jobs:
       - name: Prepare toolchain
         shell: pwsh
         run: ./.github/scripts/renanprint-ci-toolchain.ps1 -Nsis
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install Qt ${{ env.QT_VERSION }} (prebuilt, shared)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          dir: ${{ runner.temp }}
+          cache: true
+          setup-python: false
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: renanprint-x64
+          workspaces: |
+            snow-crates -> ../build/rp/cargo
+            snow_rust_ffi -> ../build/rp/cargo
+            snow_shot/rust/snow-shot-mcp -> ../../../build/rp/cargo
+      - name: vcpkg cache key
+        id: keys
+        shell: pwsh
+        run: |
+          "vcpkg=vcpkg-bin-x64-dynamic-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/vcpkg-overlay-ports/**', 'cmake/vcpkg-overlay-triplets/**', 'cmake/vcpkg-windows-triplet-environment.cmake', 'cmake/vcpkg-msvc-*.cmake', 'scripts/bootstrap.ps1') }}" >> $env:GITHUB_OUTPUT
       - name: Restore vcpkg binary cache
+        id: vcpkg-cache
         uses: actions/cache/restore@v4
         with:
           path: .vcpkg-binary-cache
-          key: ${{ needs.vcpkg.outputs.key }}
-          fail-on-cache-miss: true
-      - name: Restore static Qt
-        uses: actions/cache/restore@v4
+          key: ${{ steps.keys.outputs.vcpkg }}
+          restore-keys: vcpkg-bin-x64-dynamic-
+      - name: Bootstrap vcpkg and Rust toolchains
+        shell: pwsh
+        run: ./scripts/bootstrap.ps1 -Architecture x64 -VcpkgVariants Dynamic -SkipDependencyInstall -SkipQtValidation
+      - name: Configure (installs vcpkg dependencies)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_BINARY_CACHE | Out-Null
+          $env:VCPKG_BINARY_SOURCES = "clear;files,$env:VCPKG_BINARY_CACHE,readwrite"
+          $env:VCPKG_ROOT = "$PWD/.tools/vcpkg"
+          $overlays = (Get-ChildItem cmake/vcpkg-overlay-ports -Directory |
+            Where-Object { Test-Path (Join-Path $_.FullName 'portfile.cmake') } |
+            ForEach-Object { $_.FullName.Replace('\', '/') }) -join ';'
+          cmake -S . -B $env:BUILD_DIR -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_TOOLCHAIN_FILE=$PWD/.tools/vcpkg/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows `
+            "-DVCPKG_INSTALLED_DIR=$PWD/.tools/vcpkg/installed/dynamic" `
+            "-DVCPKG_OVERLAY_PORTS=$overlays" `
+            "-DVCPKG_OVERLAY_TRIPLETS=$PWD/cmake/vcpkg-overlay-triplets" `
+            -DVCPKG_MANIFEST_INSTALL=ON `
+            -DVCPKG_MANIFEST_FEATURES=snow-shot `
+            "-DQt6_DIR=$env:QT_ROOT_DIR/lib/cmake/Qt6" `
+            "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL `
+            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=OFF `
+            -DSNOW_APPS_ENABLE_RELEASE_OPTIMIZATION=OFF `
+            -DSNOW_APPS_ENABLE_RELEASE_SIZE_OPTIMIZATION=OFF `
+            -DSNOW_APPS_STRICT_COMPILE=ON `
+            -DSNOW_APPS_BUILD_TESTS=OFF `
+            -DSNOW_APPS_BUILD_BENCHMARKS=OFF `
+            -DSNOW_APPS_BUILD_SNOW_SHOT=ON `
+            -DSNOW_APPS_BUILD_SNOW_SHOT_MINI=OFF `
+            -DSNOW_APPS_RELEASE_STATIC=OFF `
+            -DSNOW_APPS_QT_STATIC=OFF `
+            -DSNOW_APPS_PACKAGE_SNOW_SHOT=OFF `
+            -DSNOW_RUST_RELEASE_PROFILE=release-fast `
+            -DSNOW_APPS_API_BASE_URL=https://snowshot.top `
+            -DSNOW_APPS_FREE_TRANSLATION_API_BASE_URL=https://index-translate.bilibili.com/v1 `
+            -DSNOW_IMAGE_PROFILE=redistributable
+          if ($LASTEXITCODE) { throw "CMake configure failed ($LASTEXITCODE)" }
+      - name: Save vcpkg binary cache
+        if: always() && steps.vcpkg-cache.outputs.cache-hit != 'true' && hashFiles('.vcpkg-binary-cache/**') != ''
+        uses: actions/cache/save@v4
         with:
-          path: ${{ env.QT_PREFIX }}
-          key: ${{ needs.qt.outputs.key }}
-          fail-on-cache-miss: true
-      - name: Install static vcpkg dependencies (from cache)
+          path: .vcpkg-binary-cache
+          key: ${{ steps.keys.outputs.vcpkg }}
+      - name: Build snow_shot
         shell: pwsh
         run: |
-          $env:VCPKG_BINARY_SOURCES = "clear;files,$env:VCPKG_BINARY_CACHE,read"
-          ./scripts/bootstrap.ps1 -Architecture x64 -VcpkgVariants Static -Preset snow-shot-msvc-release
-      - name: Build and package
+          cmake --build $env:BUILD_DIR --parallel
+          if ($LASTEXITCODE) { throw "Build failed ($LASTEXITCODE)" }
+          sccache --show-stats
+      - name: Install and deploy Qt (windeployqt)
         shell: pwsh
         run: |
-          $env:VCPKG_BINARY_SOURCES = "clear;files,$env:VCPKG_BINARY_CACHE,read"
-          ./scripts/package-snow-shot.ps1 -Architecture x64 -Parallelism ([Environment]::ProcessorCount)
-      - id: collect
-        name: Collect installer
+          cmake --install $env:BUILD_DIR --prefix stage
+          if ($LASTEXITCODE) { throw "Install failed ($LASTEXITCODE)" }
+          $exe = Get-ChildItem stage/bin -Filter '*.exe' | Where-Object Name -match '^snow[-_]shot\.exe$' | Select-Object -First 1
+          if (-not $exe) { throw 'snow_shot executable missing from the install tree.' }
+          if (-not (Test-Path stage/bin/Qt6Core.dll)) {
+            & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --no-translations --no-system-d3d-compiler $exe.FullName
+            if ($LASTEXITCODE) { throw "windeployqt failed ($LASTEXITCODE)" }
+          }
+          Get-ChildItem stage -Recurse -File | Measure-Object Length -Sum |
+            ForEach-Object { "{0} files, {1:N0} MB" -f $_.Count, ($_.Sum / 1MB) }
+      - name: Package installer and portable zip
+        id: collect
         shell: pwsh
         run: |
+          $exe = Get-ChildItem stage/bin -Filter '*.exe' | Where-Object Name -match '^snow[-_]shot\.exe$' | Select-Object -First 1
+          $version = $exe.VersionInfo.ProductVersion
+          if ($version -notmatch '^\d+\.\d+\.\d+') { $version = '0.0.0' } else { $version = $Matches[0] }
           $out = New-Item -ItemType Directory -Force -Path dist
-          $files = @(Get-ChildItem -LiteralPath artifacts -File |
-            Where-Object { $_.Extension -in @('.exe', '.zip', '.sha256', '.json') })
-          if (-not ($files | Where-Object Extension -eq '.exe')) { throw 'No installer was produced.' }
-          $files | Copy-Item -Destination $out
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) { $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+          & $makensis /V2 "/DVERSION=$version" "/DSTAGE=$PWD\stage" "/DEXE=$($exe.Name)" `
+            "/DOUTFILE=$($out.FullName)\RenanPrint-$version-x64-setup.exe" .github/renanprint/installer.nsi
+          if ($LASTEXITCODE) { throw "makensis failed ($LASTEXITCODE)" }
+          Compress-Archive -Path stage/* -DestinationPath "$($out.FullName)/RenanPrint-$version-x64-portable.zip"
+          Get-ChildItem $out -File | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content "$($out.FullName)/SHA256SUMS.txt"
           Get-ChildItem $out | Format-Table Name, Length
-          $installer = $files | Where-Object Extension -eq '.exe' | Select-Object -First 1
-          $version = if ($installer.BaseName -match '(\d+\.\d+\.\d+)') { $Matches[1] } else { 'dev' }
           "version=$version" >> $env:GITHUB_OUTPUT
       - name: Upload installer
         uses: actions/upload-artifact@v4
@@ -206,8 +174,8 @@ jobs:
         with:
           name: renanprint-build-logs
           path: |
-            build/snow-shot-msvc-release/CMakeFiles/*.log
-            build/snow-shot-msvc-release/vcpkg-manifest-install.log
+            build/rp/CMakeFiles/*.log
+            build/rp/vcpkg-manifest-install.log
             .tools/vcpkg/buildtrees/**/*.log
           if-no-files-found: ignore
 
