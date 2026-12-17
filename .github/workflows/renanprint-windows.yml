@@ -95,6 +95,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: renanprint-x64
+          # Rust is ~25 min of the cold build; keep it even when a later step fails.
+          cache-on-failure: true
           workspaces: |
             snow-crates -> ../build/rp/cargo
             snow_rust_ffi -> ../build/rp/cargo
@@ -123,12 +125,21 @@ jobs:
           Invoke-WebRequest https://www.gnu.org/licenses/gpl-3.0.txt -OutFile (Join-Path $qtLicenses 'GPL-3.0.txt')
           $ffi = Join-Path $PWD 'snow_rust_ffi/Cargo.toml'
           $ocr = Join-Path $PWD 'snow-crates/crates/snow-ocr-process/Cargo.toml'
+          $updater = Join-Path $PWD 'snow_shot/rust/snow-shot-updater/Cargo.toml'
+          $mcp = Join-Path $PWD 'snow_shot/rust/snow-shot-mcp/Cargo.toml'
+          # The collector reads cargo metadata --offline (dev-dependencies included),
+          # so fetch the full lock graph of each manifest first.
+          . ./scripts/snow-ocr-toolchain.ps1
+          foreach ($m in $ffi, $updater, $mcp) {
+            cargo fetch --locked --manifest-path $m; if ($LASTEXITCODE) { throw "cargo fetch failed for $m" }
+          }
+          cargo "+$(Get-SnowOcrToolchain)" fetch --locked --manifest-path $ocr
+          if ($LASTEXITCODE) { throw "cargo fetch failed for $ocr" }
           ./scripts/collect-third-party-licenses.ps1 `
             -Destination (Join-Path $PWD "$env:BUILD_DIR/snow_shot/third-party-licenses/third-party") `
             -AllowedRoot $env:BUILD_DIR -VcpkgPrefix "$env:RUNNER_TEMP\deps\vcpkg\x64-windows" `
             -QtPrefix $env:QT_ROOT_DIR `
-            -CargoManifest $ffi, $ocr, (Join-Path $PWD 'snow_shot/rust/snow-shot-mcp/Cargo.toml'),
-              (Join-Path $PWD 'snow_shot/rust/snow-shot-updater/Cargo.toml') `
+            -CargoManifest $ffi, $ocr, $mcp, $updater `
             -CargoOptions @{ $ffi = @('--features', 'full'); $ocr = @('--no-default-features', '--features', 'crash-diagnostics,gpu') } `
             -AntDesignNotice ant_design_qt/THIRD_PARTY_NOTICES.md -FallbackLicenseDirectory licenses
           cmake --install $env:BUILD_DIR --component SnowShot --prefix stage
