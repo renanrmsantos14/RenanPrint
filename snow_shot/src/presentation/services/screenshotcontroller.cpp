@@ -902,6 +902,8 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     QSet<quint64> m_activeImageExports;
     ScreenshotController::ImageEditingPresenter m_imageEditingPresenter;
     ScreenshotController::SilentCopyNotifier m_silentCopyNotifier;
+    // Keeps the copied artifact alive until its image reaches the notifier.
+    std::shared_ptr<ScreenshotExportArtifact> m_silentCopyArtifact;
     std::shared_ptr<ScreenshotExportArtifact> m_imageEditingArtifact;
     quint64 m_imageEditingExportGeneration = 0;
     std::function<void()> m_cancelSaveDialog;
@@ -6585,17 +6587,23 @@ void ScreenshotController::Impl::exportArtifact(
         if (feedback == ActionFeedback::Desktop) {
             if (success && impl.m_silentCopyNotifier && !impl.m_shuttingDown) {
                 // RenanPrint: a clickable system notification carries the copied image.
-                const bool requested = artifact->requestImage(
-                    receiver, [receiver](ScreenshotExportImageResult copied) {
+                impl.m_silentCopyArtifact = artifact;
+                const bool requested =
+                    artifact->requestImage(receiver, [receiver, copiedArtifact = artifact.get()](
+                                                         ScreenshotExportImageResult copied) {
                         if (!receiver || !receiver->m_impl || receiver->m_impl->m_shuttingDown)
                             return;
                         auto& notifying = *receiver->m_impl;
-                        if (!copied.succeeded() || !notifying.m_silentCopyNotifier ||
+                        if (notifying.m_silentCopyArtifact.get() == copiedArtifact)
+                            notifying.m_silentCopyArtifact.reset();
+                        if (!copied.succeeded() ||
                             !notifying.m_silentCopyNotifier(std::move(copied.image)))
                             showSilentResult(true, captureActionMessage(CaptureAction::Copy, true));
                     });
-                if (!requested)
+                if (!requested) {
+                    impl.m_silentCopyArtifact.reset();
                     impl.showDesktopActionResult(CaptureAction::Copy, result);
+                }
             } else {
                 impl.showDesktopActionResult(CaptureAction::Copy, result);
             }

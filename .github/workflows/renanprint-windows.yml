@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: renanprint-windows-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   QT_VERSION: '6.12.0'
@@ -181,7 +181,7 @@ jobs:
           $files | Copy-Item -Destination $out
           Get-ChildItem $out | Format-Table Name, Length
           $installer = $files | Where-Object Extension -eq '.exe' | Select-Object -First 1
-          $version = if ($installer.BaseName -match '(\d+\.\d+\.\d+[^_]*)') { $Matches[1] } else { 'dev' }
+          $version = if ($installer.BaseName -match '(\d+\.\d+\.\d+)') { $Matches[1] } else { 'dev' }
           "version=$version" >> $env:GITHUB_OUTPUT
       - name: Upload installer
         uses: actions/upload-artifact@v4

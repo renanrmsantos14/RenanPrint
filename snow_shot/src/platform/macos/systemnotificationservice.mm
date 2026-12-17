@@ -61,6 +61,7 @@ id<SnowShotNotificationCenter> nativeCenter() {
         dispatch_async(dispatch_get_main_queue(), ^{
           if (guard &&
               (action == SystemNotificationService::Action::OpenAbout ||
+               action == SystemNotificationService::Action::OpenCopiedCapture ||
                (action == SystemNotificationService::Action::OpenRecording && !path.isEmpty())))
               emit guard->activated(action, path);
         });
