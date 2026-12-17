@@ -24,6 +24,9 @@ env:
   VCPKG_DISABLE_METRICS: '1'
   SCCACHE_GHA_ENABLED: 'true'
   CARGO_INCREMENTAL: '0'
+  # CI artifacts are not debugged: no Rust debuginfo or thin LTO (faster builds, smaller cache).
+  CARGO_PROFILE_RELEASE_FAST_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_FAST_LTO: 'off'
   # Long serial Cargo steps leave the C++ queue idle; keep the sccache server alive.
   SCCACHE_IDLE_TIMEOUT: '0'
 
@@ -92,15 +95,21 @@ jobs:
         with:
           arch: x64
       - uses: mozilla-actions/sccache-action@v0.0.9
+      # rust-cache restored ~/.cargo but its target cleanup missed the per-triple
+      # release-fast dirs, so every run recompiled ~430 crates (~35 min serial).
+      # Keep the registry with rust-cache and the whole Cargo target dir with actions/cache.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: renanprint-x64
-          # Rust is ~25 min of the cold build; keep it even when a later step fails.
+          cache-targets: false
           cache-on-failure: true
-          workspaces: |
-            snow-crates -> ../build/rp/cargo
-            snow_rust_ffi -> ../build/rp/cargo
-            snow_shot/rust/snow-shot-mcp -> ../../../build/rp/cargo
+      - name: Restore Cargo target dir
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.BUILD_DIR }}/cargo
+          key: renanprint-cargo-target-${{ hashFiles('**/Cargo.lock', 'scripts/build-toolchain.json') }}-${{ github.run_id }}
+          restore-keys: |
+            renanprint-cargo-target-${{ hashFiles('**/Cargo.lock', 'scripts/build-toolchain.json') }}-
       - name: Bootstrap vcpkg and Rust toolchains
         shell: pwsh
         run: ./scripts/bootstrap.ps1 -Architecture x64 -VcpkgVariants Dynamic -SkipDependencyInstall -SkipVcpkgInstall -SkipQtValidation
@@ -108,11 +117,18 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/renanprint-configure.ps1 -QtRoot $env:QT_ROOT_DIR -InstalledDir "$env:RUNNER_TEMP\deps\vcpkg"
       - name: Build snow_shot
+        id: build
         shell: pwsh
         run: |
           cmake --build $env:BUILD_DIR --parallel
           if ($LASTEXITCODE) { throw "Build failed ($LASTEXITCODE)" }
           sccache --show-stats
+      - name: Save Cargo target dir
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.BUILD_DIR }}/cargo
+          key: renanprint-cargo-target-${{ hashFiles('**/Cargo.lock', 'scripts/build-toolchain.json') }}-${{ github.run_id }}
       - name: Install and deploy Qt (windeployqt)
         shell: pwsh
         run: |
