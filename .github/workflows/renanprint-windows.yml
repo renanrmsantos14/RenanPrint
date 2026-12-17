@@ -24,6 +24,8 @@ env:
   VCPKG_DISABLE_METRICS: '1'
   SCCACHE_GHA_ENABLED: 'true'
   CARGO_INCREMENTAL: '0'
+  # Long serial Cargo steps leave the C++ queue idle; keep the sccache server alive.
+  SCCACHE_IDLE_TIMEOUT: '0'
 
 jobs:
   deps-key:
@@ -112,7 +114,24 @@ jobs:
       - name: Install and deploy Qt (windeployqt)
         shell: pwsh
         run: |
-          cmake --install $env:BUILD_DIR --prefix stage
+          # The upstream installer collects third-party licenses before install and
+          # expects the audited static-Qt license tree. The prebuilt Qt archives ship
+          # no license files, so provide Qt's LGPL-3.0 text in that layout.
+          $qtLicenses = Join-Path $env:QT_ROOT_DIR 'share/snow-apps/qt-licenses/qt'
+          New-Item -ItemType Directory -Force -Path $qtLicenses | Out-Null
+          Invoke-WebRequest https://www.gnu.org/licenses/lgpl-3.0.txt -OutFile (Join-Path $qtLicenses 'LGPL-3.0.txt')
+          Invoke-WebRequest https://www.gnu.org/licenses/gpl-3.0.txt -OutFile (Join-Path $qtLicenses 'GPL-3.0.txt')
+          $ffi = Join-Path $PWD 'snow_rust_ffi/Cargo.toml'
+          $ocr = Join-Path $PWD 'snow-crates/crates/snow-ocr-process/Cargo.toml'
+          ./scripts/collect-third-party-licenses.ps1 `
+            -Destination (Join-Path $PWD "$env:BUILD_DIR/snow_shot/third-party-licenses/third-party") `
+            -AllowedRoot $env:BUILD_DIR -VcpkgPrefix "$env:RUNNER_TEMP\deps\vcpkg\x64-windows" `
+            -QtPrefix $env:QT_ROOT_DIR `
+            -CargoManifest $ffi, $ocr, (Join-Path $PWD 'snow_shot/rust/snow-shot-mcp/Cargo.toml'),
+              (Join-Path $PWD 'snow_shot/rust/snow-shot-updater/Cargo.toml') `
+            -CargoOptions @{ $ffi = @('--features', 'full'); $ocr = @('--no-default-features', '--features', 'crash-diagnostics,gpu') } `
+            -AntDesignNotice ant_design_qt/THIRD_PARTY_NOTICES.md -FallbackLicenseDirectory licenses
+          cmake --install $env:BUILD_DIR --component SnowShot --prefix stage
           if ($LASTEXITCODE) { throw "Install failed ($LASTEXITCODE)" }
           $exe = Get-ChildItem stage/bin -Filter '*.exe' | Where-Object Name -match '^snow[-_]shot\.exe$' | Select-Object -First 1
           if (-not $exe) { throw 'snow_shot executable missing from the install tree.' }
