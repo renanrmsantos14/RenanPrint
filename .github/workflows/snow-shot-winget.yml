@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   resolve:
+    if: github.repository_owner == 'mg-chao'
     runs-on: windows-2025
     outputs:
       tag: ${{ steps.release.outputs.tag }}
