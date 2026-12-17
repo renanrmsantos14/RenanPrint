@@ -65,10 +65,11 @@ jobs:
         if: steps.key.outputs.exists != '1'
         shell: pwsh
         run: |
-          # The CI build is Release-only, so skip the debug half of every port.
+          # The CI build is Release-only, so skip the debug half of every port; Crashpad
+          # keeps the triplet's dynamic CRT because it links into the /MD application.
           $triplets = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\triplets"
           $original = (Resolve-Path cmake/vcpkg-overlay-triplets/x64-windows.cmake).Path.Replace('\', '/')
-          "include(`"$original`")`nset(VCPKG_BUILD_TYPE release)" |
+          "include(`"$original`")`nset(VCPKG_BUILD_TYPE release)`nset(SNOW_CRASHPAD_TRIPLET_CRT ON)" |
             Set-Content -Encoding utf8 (Join-Path $triplets 'x64-windows.cmake')
           ./.github/scripts/renanprint-configure.ps1 -ManifestInstall -BuildDir build/deps `
             -QtRoot "$env:RUNNER_TEMP\deps\qt" -InstalledDir "$env:RUNNER_TEMP\deps\vcpkg" `
