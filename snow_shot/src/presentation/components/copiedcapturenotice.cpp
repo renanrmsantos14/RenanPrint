@@ -20,9 +20,9 @@ constexpr int kMaximumTextWidth = 360;
 constexpr QSize kThumbnailSize(96, 60);
 
 // Every activity hides the current notice. A running recording lasts too long to also hold back
-// the confirmations of screenshots copied meanwhile.
+// the confirmations of screenshots copied meanwhile; the short transition into it still does.
 bool holdsNotice(const QString& source) {
-    return !source.startsWith(QStringLiteral("recording"));
+    return source != QStringLiteral("recording");
 }
 } // namespace
 
@@ -56,16 +56,24 @@ void CopiedCaptureNotice::announce(QImage image) {
 }
 
 bool CopiedCaptureNotice::beginCaptureActivity(const QString& source) {
-    const bool wasVisible = isVisible();
     if (holdsNotice(source))
         m_captureActivities.insert(source);
+    // A notice still waiting for another activity to end stays pending.
+    if (!isVisible())
+        return false;
     dismiss();
-    return wasVisible;
+    return true;
 }
 
 void CopiedCaptureNotice::endCaptureActivity(const QString& source) {
-    if (m_captureActivities.remove(source) && m_captureActivities.isEmpty() && !m_image.isNull())
-        present();
+    if (!m_captureActivities.remove(source) || !m_captureActivities.isEmpty() || m_image.isNull())
+        return;
+    // One activity can hand over to the next synchronously, as a capture delay does. Presenting
+    // only after the caller unwinds keeps the notice from flashing into the next capture.
+    QTimer::singleShot(0, this, [this] {
+        if (m_captureActivities.isEmpty() && !m_image.isNull() && !isVisible())
+            present();
+    });
 }
 
 void CopiedCaptureNotice::dismiss() {
@@ -168,8 +176,7 @@ void CopiedCaptureNotice::mouseReleaseEvent(QMouseEvent* event) {
         return;
     const QImage image = m_image;
     dismiss();
-    if (!image.isNull())
-        emit activated(image);
+    emit activated(image);
 }
 
 void CopiedCaptureNotice::paintEvent(QPaintEvent*) {

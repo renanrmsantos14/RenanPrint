@@ -100,10 +100,43 @@ void captureHidesNotice() {
     notice.announce(capture(Qt::blue));
     require(!notice.isVisible(), "the notice never appears during a capture");
     notice.endCaptureActivity(selection);
+    QCoreApplication::processEvents();
     require(notice.isVisible(), "the pending notice appears once the capture ends");
     require(notice.beginCaptureActivity(selection), "another capture hides it again");
     notice.endCaptureActivity(selection);
+    QCoreApplication::processEvents();
     require(!notice.isVisible(), "a notice dismissed by a capture does not return");
+}
+
+void pendingNoticeSurvivesActivityHandover() {
+    const QString selection = QStringLiteral("selection");
+    {
+        CopiedCaptureNotice notice;
+        const QString delay = QStringLiteral("delay");
+        require(!notice.beginCaptureActivity(delay), "no notice is visible before the delay");
+        notice.announce(capture(Qt::red));
+        notice.endCaptureActivity(delay);
+        require(!notice.isVisible(), "the notice does not flash between a delay and its capture");
+        require(!notice.beginCaptureActivity(selection), "a pending notice needs no recomposition");
+        QCoreApplication::processEvents();
+        require(!notice.isVisible(), "the pending notice waits for the delayed capture");
+        notice.endCaptureActivity(selection);
+        QCoreApplication::processEvents();
+        require(notice.isVisible(), "the pending notice survives the delayed capture");
+    }
+    CopiedCaptureNotice notice;
+    const QString transition = QStringLiteral("recording-transition");
+    const QString recording = QStringLiteral("recording");
+    require(!notice.beginCaptureActivity(selection), "no notice is visible before the capture");
+    notice.announce(capture(Qt::red));
+    require(!notice.beginCaptureActivity(transition), "the transition keeps the notice pending");
+    notice.endCaptureActivity(selection);
+    QCoreApplication::processEvents();
+    require(!notice.isVisible(), "the notice waits for the transition to the recording");
+    require(!notice.beginCaptureActivity(recording), "the recording keeps the notice pending");
+    notice.endCaptureActivity(transition);
+    QCoreApplication::processEvents();
+    require(notice.isVisible(), "a running recording does not hold back the notice");
 }
 } // namespace
 
@@ -118,6 +151,7 @@ int main(int argc, char* argv[]) {
     clickActivatesLatestCapture();
     hoverPausesLifetime();
     captureHidesNotice();
+    pendingNoticeSurvivesActivityHandover();
     storage.shutdown();
     std::cout << "Copied capture notice checks passed\n";
     return 0;

@@ -16,8 +16,10 @@ class CopiedCaptureNotice final : public QWidget {
     CopiedCaptureNotice();
     // Replaces the current notice. While a capture is active it waits for the capture to end.
     void announce(QImage image);
-    // Returns true when a visible notice was hidden and the desktop must be recomposed.
+    // Returns true when a visible notice was hidden and the desktop must be recomposed. A notice
+    // still waiting to appear remains pending.
     [[nodiscard]] bool beginCaptureActivity(const QString& source);
+    // Presents the pending notice, if any, once the event loop runs without capture activity.
     void endCaptureActivity(const QString& source);
     void dismiss();
 

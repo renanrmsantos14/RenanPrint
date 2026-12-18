@@ -82,6 +82,7 @@
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
 #include "snow_shot/platform/selectedfiles.h"
 #include "snow_shot/platform/screenshotnative.h"
+#include "snow_shot/platform/windowcaptureexclusion.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "widgets/message.h"
@@ -2371,10 +2372,13 @@ class ApplicationController::Impl {
             QObject::connect(copiedCaptureNotice.get(),
                              &presentation::CopiedCaptureNotice::activated, &q,
                              [this](const QImage& image) {
-                                 static_cast<void>(actionGate.dispatch([this, image] {
+                                 const bool dispatched = actionGate.dispatch([this, image] {
                                      ensureImageEditingWindowCoordinator().presentSource(
                                          ScreenshotExportSource::fromImage(image));
-                                 }));
+                                 });
+                                 // Offer the capture again when actions are briefly unavailable.
+                                 if (!dispatched && !shuttingDown)
+                                     copiedCaptureNotice->announce(image);
                              });
             QObject::connect(&app, &QCoreApplication::aboutToQuit, copiedCaptureNotice.get(),
                              &presentation::CopiedCaptureNotice::dismiss);
@@ -2384,8 +2388,11 @@ class ApplicationController::Impl {
 
     // Returns a wait for the desktop composition when the notice had to be hidden.
     std::function<void()> beginCopiedCaptureNoticeActivity(const QString& source) {
-        [[maybe_unused]] const bool hidden =
-            ensureCopiedCaptureNotice().beginCaptureActivity(source);
+        auto& notice = ensureCopiedCaptureNotice();
+        // A native fade could otherwise outlive the hide and appear in the captured frame.
+        if (notice.isVisible())
+            static_cast<void>(platform::disableWindowTransitionsForCapture(&notice));
+        [[maybe_unused]] const bool hidden = notice.beginCaptureActivity(source);
 #ifdef Q_OS_WIN
         if (hidden)
             return [] { static_cast<void>(DwmFlush()); };
@@ -2401,6 +2408,10 @@ class ApplicationController::Impl {
                                  copiedCaptureNotice->endCaptureActivity(source);
                              else if (const auto wait = beginCopiedCaptureNoticeActivity(source))
                                  wait();
+                             // Notices may appear while recording, but never in the video.
+                             if (source == u"recording")
+                                 static_cast<void>(platform::setWindowExcludedFromCapture(
+                                     copiedCaptureNotice.get(), active));
                          });
     }
 
