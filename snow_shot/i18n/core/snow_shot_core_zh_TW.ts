@@ -940,6 +940,13 @@
         </message>
     </context>
     <context>
+        <name>snow_shot::presentation::CopiedCaptureNotice</name>
+        <message>
+            <source>Screenshot copied — click to edit</source>
+            <translation>截圖已複製 — 點擊編輯</translation>
+        </message>
+    </context>
+    <context>
         <name>snow_shot::presentation::RadialMenuPopup</name>
         <message>
             <source>Cancel</source>
@@ -955,14 +962,6 @@
         <message>
             <source>Capture</source>
             <translation>擷取</translation>
-        </message>
-        <message>
-            <source>Click to open it in the image editor.</source>
-            <translation>點擊在圖片編輯器中開啟。</translation>
-        </message>
-        <message>
-            <source>Screenshot copied</source>
-            <translation>截圖已複製</translation>
         </message>
         <message>
             <source>Update</source>

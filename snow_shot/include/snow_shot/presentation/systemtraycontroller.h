@@ -42,8 +42,6 @@ class SystemTrayController final : public QObject {
     void showWarningMessage(const QString& title, const QString& message);
     void showUpdateMessage(const QString& message);
     void showRecordingExportMessage(const QString& path);
-    // RenanPrint: clicking the notification emits copiedCaptureActivated().
-    void showCaptureCopiedMessage();
     void setEnabled(bool enabled);
     [[nodiscard]] bool isEnabled() const;
     void setUseSystemIconColor(bool enabled);
@@ -78,7 +76,6 @@ class SystemTrayController final : public QObject {
     void openFunctionSettingsRequested();
     void openAboutRequested();
     void openRecordingFileRequested(const QString& path);
-    void copiedCaptureActivated();
     void quickActionRequested(snow_shot::presentation::GlobalShortcutAction action);
     void exitRequested();
 

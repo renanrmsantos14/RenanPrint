@@ -41,6 +41,7 @@
 #include "snow_shot/presentation/screenshotexportartifact.h"
 #include "../presentation/services/historybatchexport_p.h"
 
+#include "snow_shot/presentation/copiedcapturenotice.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
 #include "snow_shot/presentation/globalcanvascontroller.h"
 #include "snow_shot/presentation/globalmousemanager.h"
@@ -81,6 +82,7 @@
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
 #include "snow_shot/platform/selectedfiles.h"
 #include "snow_shot/platform/screenshotnative.h"
+#include "snow_shot/platform/windowcaptureexclusion.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "widgets/message.h"
@@ -105,6 +107,7 @@
 #ifdef Q_OS_WIN
 #include "snow_shot/platform/windows/windowalwaysontop.h"
 #include <qt_windows.h>
+#include <dwmapi.h>
 #endif
 
 namespace snow_shot::app {
@@ -253,15 +256,6 @@ class ApplicationController::Impl {
             [](const QString& path) {
                 static_cast<void>(presentation::recording::revealScreenRecordingFile(path));
             });
-        QObject::connect(&systemTray, &presentation::SystemTrayController::copiedCaptureActivated,
-                         &q, [this]() {
-                             if (lastCopiedCapture.isNull())
-                                 return;
-                             static_cast<void>(actionGate.dispatch([this] {
-                                 ensureImageEditingWindowCoordinator().presentSource(
-                                     ScreenshotExportSource::fromImage(lastCopiedCapture));
-                             }));
-                         });
         QObject::connect(&systemTray, &presentation::SystemTrayController::exitRequested, &q, []() {
             if (storage::ApplicationStorage::instance().directoryChanging())
                 return;
@@ -1573,13 +1567,16 @@ class ApplicationController::Impl {
                 screenshotController.get(), &ScreenshotController::exportTaskFailed, &systemTray,
                 [this](const QString& message) { systemTray.showCaptureMessage(message, true); });
             screenshotController->setPrepareCaptureAcquisition([this] {
-                return floatingToolbar.beginCaptureActivity(QStringLiteral("selection"));
+                const QString source = QStringLiteral("selection");
+                auto waitForNotice = beginCopiedCaptureNoticeActivity(source);
+                auto waitForToolbar = floatingToolbar.beginCaptureActivity(source);
+                return waitForToolbar ? waitForToolbar : waitForNotice;
             });
+            observeCaptureActivityForNotice(*screenshotController);
             screenshotController->setSilentCopyNotifier([this](QImage image) {
-                if (!systemTray.isEnabled() || image.isNull())
+                if (image.isNull())
                     return false;
-                lastCopiedCapture = std::move(image);
-                systemTray.showCaptureCopiedMessage();
+                ensureCopiedCaptureNotice().announce(std::move(image));
                 return true;
             });
             screenshotController->setImageEditingPresenter(
@@ -2369,6 +2366,55 @@ class ApplicationController::Impl {
     }
 
 #endif
+    presentation::CopiedCaptureNotice& ensureCopiedCaptureNotice() {
+        if (!copiedCaptureNotice) {
+            copiedCaptureNotice = std::make_unique<presentation::CopiedCaptureNotice>();
+            QObject::connect(copiedCaptureNotice.get(),
+                             &presentation::CopiedCaptureNotice::activated, &q,
+                             [this](const QImage& image) {
+                                 const bool dispatched = actionGate.dispatch([this, image] {
+                                     ensureImageEditingWindowCoordinator().presentSource(
+                                         ScreenshotExportSource::fromImage(image));
+                                 });
+                                 // Offer the capture again when actions are briefly unavailable.
+                                 if (!dispatched && !shuttingDown)
+                                     copiedCaptureNotice->announce(image);
+                             });
+            QObject::connect(&app, &QCoreApplication::aboutToQuit, copiedCaptureNotice.get(),
+                             &presentation::CopiedCaptureNotice::dismiss);
+        }
+        return *copiedCaptureNotice;
+    }
+
+    // Returns a wait for the desktop composition when the notice had to be hidden.
+    std::function<void()> beginCopiedCaptureNoticeActivity(const QString& source) {
+        auto& notice = ensureCopiedCaptureNotice();
+        // A native fade could otherwise outlive the hide and appear in the captured frame.
+        if (notice.isVisible())
+            static_cast<void>(platform::disableWindowTransitionsForCapture(&notice));
+        [[maybe_unused]] const bool hidden = notice.beginCaptureActivity(source);
+#ifdef Q_OS_WIN
+        if (hidden)
+            return [] { static_cast<void>(DwmFlush()); };
+#endif
+        return {};
+    }
+
+    template <typename CaptureController>
+    void observeCaptureActivityForNotice(CaptureController& controller) {
+        QObject::connect(&controller, &CaptureController::captureActivityChanged,
+                         &ensureCopiedCaptureNotice(), [this](const QString& source, bool active) {
+                             if (!active)
+                                 copiedCaptureNotice->endCaptureActivity(source);
+                             else if (const auto wait = beginCopiedCaptureNoticeActivity(source))
+                                 wait();
+                             // Notices may appear while recording, but never in the video.
+                             if (source == u"recording")
+                                 static_cast<void>(platform::setWindowExcludedFromCapture(
+                                     copiedCaptureNotice.get(), active));
+                         });
+    }
+
     presentation::DirectCaptureController& ensureDirectCaptureController() {
         if (!directCaptureController) {
             directCaptureController = std::make_unique<presentation::DirectCaptureController>(&q);
@@ -2381,6 +2427,7 @@ class ApplicationController::Impl {
                              &presentation::DirectCaptureController::captureActivityChanged,
                              &floatingToolbar,
                              &presentation::FloatingToolbarController::setCaptureActive);
+            observeCaptureActivityForNotice(*directCaptureController);
             QObject::connect(directCaptureController.get(),
                              &presentation::DirectCaptureController::operationFailed, &q,
                              [this](const QString& message, bool warning) {
@@ -2458,8 +2505,8 @@ class ApplicationController::Impl {
     // These services outlive the disposable configuration window.
     presentation::PinnedWindowGroupManager groupManager;
     presentation::SystemTrayController systemTray;
-    // RenanPrint: last silently copied screenshot, opened when its notification is clicked.
-    QImage lastCopiedCapture;
+    // RenanPrint: confirms silent copies and opens the copied screenshot when clicked.
+    std::unique_ptr<presentation::CopiedCaptureNotice> copiedCaptureNotice;
     presentation::FloatingToolbarController floatingToolbar;
     ApplicationActionGate actionGate{[this, lifetime = QPointer<ApplicationController>(&q)] {
         return lifetime && actionsAvailable();

@@ -6586,7 +6586,7 @@ void ScreenshotController::Impl::exportArtifact(
             feedback == ActionFeedback::Capture && impl.imageExportNotificationCurrent(generation);
         if (feedback == ActionFeedback::Desktop) {
             if (success && impl.m_silentCopyNotifier && !impl.m_shuttingDown) {
-                // RenanPrint: a clickable system notification carries the copied image.
+                // RenanPrint: a clickable notice carries the copied image.
                 impl.m_silentCopyArtifact = artifact;
                 const bool requested =
                     artifact->requestImage(receiver, [receiver, copiedArtifact = artifact.get()](
