@@ -170,6 +170,38 @@ jobs:
           $crt = Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
           if (-not $crt) { throw "MSVC CRT redist not found under $env:VCToolsRedistDir" }
           Copy-Item "$($crt.FullName)\*.dll" stage/bin -Force
+          # Close the DLL import graph: windeployqt only knows Qt, so vcpkg DLLs that
+          # CMake did not install (e.g. tinyxml2) are copied from the dependency bundle.
+          # Anything still unresolved fails the job instead of shipping an app that
+          # exits with 0xC0000135 on start.
+          $bin = (Resolve-Path stage/bin).Path
+          $vcpkgBin = Join-Path $env:RUNNER_TEMP 'deps\vcpkg\x64-windows\bin'
+          $sys = Join-Path $env:SystemRoot 'System32'
+          $queue = [System.Collections.Queue]::new(@(Get-ChildItem stage -Recurse -File -Include *.exe, *.dll))
+          $seen = @{}
+          $missing = @()
+          while ($queue.Count) {
+            $f = $queue.Dequeue()
+            if ($seen[$f.FullName]) { continue }
+            $seen[$f.FullName] = $true
+            $deps = & dumpbin /nologo /dependents $f.FullName |
+              Where-Object { $_ -match '^\s+(\S+\.dll)\s*$' } | ForEach-Object { $Matches[1] }
+            foreach ($d in $deps) {
+              if ($d -match '^(api-ms-|ext-ms-)') { continue }
+              if ((Test-Path (Join-Path $bin $d)) -or (Test-Path (Join-Path $f.DirectoryName $d)) -or (Test-Path (Join-Path $sys $d))) { continue }
+              $src = Join-Path $vcpkgBin $d
+              if (Test-Path $src) {
+                Copy-Item $src $bin
+                "Deployed $d (needed by $($f.Name))"
+                $queue.Enqueue((Get-Item (Join-Path $bin $d)))
+              } elseif ($f.DirectoryName -eq $bin) {
+                $missing += "$d (needed by $($f.Name))"
+              } else {
+                "::warning::$d not found (optional plugin $($f.Name))"
+              }
+            }
+          }
+          if ($missing) { throw "Missing DLLs in the package:`n$($missing -join "`n")" }
           Get-ChildItem stage -Recurse -File | Measure-Object Length -Sum |
             ForEach-Object { "{0} files, {1:N0} MB" -f $_.Count, ($_.Sum / 1MB) }
       - name: Package installer and portable zip

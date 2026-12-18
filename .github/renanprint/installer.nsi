@@ -35,8 +35,9 @@ Function .onInit
 FunctionEnd
 
 Section "Install"
-  ; Stop a running copy so its files can be replaced.
-  nsExec::Exec 'taskkill /F /IM "${EXE}"'
+  ; Stop only the copy running from this install dir so its files can be replaced.
+  ; Never by image name: the upstream Snow Shot shares the executable name.
+  nsExec::Exec `powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process | Where-Object { $$_.Path -eq '$INSTDIR\bin\${EXE}' } | Stop-Process -Force"`
   SetOutPath "$INSTDIR"
   File /r "${STAGE}\*.*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -56,7 +57,7 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
-  nsExec::Exec 'taskkill /F /IM "${EXE}"'
+  nsExec::Exec `powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process | Where-Object { $$_.Path -eq '$INSTDIR\bin\${EXE}' } | Stop-Process -Force"`
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   RMDir /r "$INSTDIR"
   DeleteRegKey HKLM "${UNINSTALL_KEY}"
