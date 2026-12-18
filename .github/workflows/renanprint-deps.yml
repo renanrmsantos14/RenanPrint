@@ -1,0 +1,133 @@
+name: RenanPrint deps bundle (Windows x64)
+
+# Builds the prebuilt dependency bundle once (release-only vcpkg tree for the
+# dynamic x64-windows triplet + shared Qt) and publishes it as the asset of a
+# "deps-<key>" pre-release. renanprint-windows.yml downloads it instead of
+# compiling the dependencies; it calls this workflow itself when the bundle for
+# the current key does not exist yet. Runs are no-ops when the bundle exists.
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: renanprint-deps
+  cancel-in-progress: false
+
+jobs:
+  bundle:
+    name: Build dependency bundle
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 240
+    steps:
+      # vcpkg applies overlay patches with git apply; CRLF checkouts corrupt their blank context lines.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Deps key
+        id: key
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $key = & ./.github/scripts/renanprint-deps-key.ps1
+          "key=$key" >> $env:GITHUB_OUTPUT
+          gh release view "deps-$key" --repo $env:GITHUB_REPOSITORY *> $null
+          "exists=$([int]($LASTEXITCODE -eq 0))" >> $env:GITHUB_OUTPUT
+          $global:LASTEXITCODE = 0
+          "Deps key: $key"
+      - name: Prepare toolchain
+        if: steps.key.outputs.exists != '1'
+        shell: pwsh
+        run: ./.github/scripts/renanprint-ci-toolchain.ps1
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: steps.key.outputs.exists != '1'
+        with:
+          arch: x64
+      - uses: mozilla-actions/sccache-action@v0.0.9
+        if: steps.key.outputs.exists != '1'
+      - name: Install Qt
+        if: steps.key.outputs.exists != '1'
+        shell: pwsh
+        run: |
+          $qt = (Get-Content -Raw scripts/qt-toolchain.json | ConvertFrom-Json).qtVersion
+          ./.github/scripts/renanprint-install-qt.ps1 -Version $qt -Destination "$env:RUNNER_TEMP\deps\qt"
+      - name: Bootstrap vcpkg and Rust toolchains
+        if: steps.key.outputs.exists != '1'
+        shell: pwsh
+        run: ./scripts/bootstrap.ps1 -Architecture x64 -VcpkgVariants Dynamic -SkipDependencyInstall -SkipQtValidation
+      - name: Restore vcpkg binary cache
+        if: steps.key.outputs.exists != '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bin
+          key: renanprint-vcpkg-bin-${{ github.run_id }}
+          restore-keys: renanprint-vcpkg-bin-
+      - name: Install vcpkg dependencies (release only)
+        if: steps.key.outputs.exists != '1'
+        shell: pwsh
+        env:
+          # Per-port binary cache: when a key change touches only a few ports,
+          # the unchanged ones are restored instead of rebuilt.
+          VCPKG_BINARY_SOURCES: clear;files,${{ runner.temp }}/vcpkg-bin,readwrite
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\vcpkg-bin" | Out-Null
+          # The CI build is Release-only, so skip the debug half of every port. SNOW_TRIPLET_CRT
+          # stops crashpad/opencv4/minizip-ng from forcing /MT: everything links into the /MD app.
+          $triplets = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\triplets"
+          $original = (Resolve-Path cmake/vcpkg-overlay-triplets/x64-windows.cmake).Path.Replace('\', '/')
+          "include(`"$original`")`nset(VCPKG_BUILD_TYPE release)`nset(SNOW_TRIPLET_CRT ON)" |
+            Set-Content -Encoding utf8 (Join-Path $triplets 'x64-windows.cmake')
+          ./.github/scripts/renanprint-configure.ps1 -ManifestInstall -BuildDir build/deps `
+            -QtRoot "$env:RUNNER_TEMP\deps\qt" -InstalledDir "$env:RUNNER_TEMP\deps\vcpkg" `
+            -TripletDir $triplets.FullName
+      - name: Save vcpkg binary cache
+        if: always() && steps.key.outputs.exists != '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-bin
+          key: renanprint-vcpkg-bin-${{ github.run_id }}
+      - name: Check that every static library uses the dynamic CRT
+        if: steps.key.outputs.exists != '1'
+        shell: pwsh
+        run: |
+          # The application is /MD; any /MT object only fails at the final link,
+          # ~50 min into the build job. Catch it here in minutes instead.
+          $libs = Get-ChildItem "$env:RUNNER_TEMP\deps\vcpkg" -Recurse -Filter *.lib |
+            Where-Object { $_.FullName -notmatch '\\debug\\' }
+          $bad = $libs | ForEach-Object -ThrottleLimit 12 -Parallel {
+            $out = & dumpbin /nologo /directives $_.FullName 2>&1 | Out-String
+            if ($out -match '(?i)/DEFAULTLIB:"?LIBCMT|RuntimeLibrary=MT_Static') { $_.FullName }
+          }
+          "Checked $($libs.Count) libraries"
+          if ($bad) { $bad | ForEach-Object { "::error::static CRT (/MT) in $_" }; throw "$(@($bad).Count) libraries use the static CRT" }
+      - name: Publish bundle
+        if: steps.key.outputs.exists != '1'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.key.outputs.key }}
+        run: |
+          $archive = "$env:RUNNER_TEMP\renanprint-deps-x64.7z"
+          & 7z a -t7z -mx=3 -mmt=on -bso0 -bsp0 $archive "$env:RUNNER_TEMP\deps\*"
+          if ($LASTEXITCODE) { throw "7z failed ($LASTEXITCODE)" }
+          "{0:N0} MB" -f ((Get-Item $archive).Length / 1MB)
+          gh release create "deps-$env:KEY" $archive --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA `
+            --prerelease --title "Dependências de build $env:KEY" `
+            --notes "Pacote de dependências pré-compiladas (vcpkg x64-windows dinâmico, só release, e Qt compartilhado) usado pelo CI do RenanPrint. Gerado a partir de $env:GITHUB_SHA."
+          if ($LASTEXITCODE) { throw "gh release create failed ($LASTEXITCODE)" }
+      - name: Upload vcpkg logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: renanprint-deps-logs
+          path: |
+            build/deps/CMakeFiles/*.log
+            build/deps/vcpkg-manifest-install.log
+            .tools/vcpkg/buildtrees/**/*.log
+          if-no-files-found: ignore

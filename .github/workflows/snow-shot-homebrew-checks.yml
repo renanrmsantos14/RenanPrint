@@ -30,6 +30,7 @@ permissions:
 
 jobs:
   check:
+    if: github.repository_owner == 'mg-chao'
     runs-on: macos-15
     env:
       HOMEBREW_NO_ANALYTICS: 1
@@ -97,7 +98,7 @@ jobs:
         run: brew ruby scripts/test-snow-shot-homebrew-installer.rb "$GITHUB_WORKSPACE/scripts/prepare-snow-shot-homebrew.sh"
 
   verify-tap-access:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.repository_owner == 'mg-chao' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Verify configured tap credential

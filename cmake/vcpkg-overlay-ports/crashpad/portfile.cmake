@@ -2,8 +2,10 @@
 # without escaping SDK include paths. Keep its source/patch set and escape only
 # the variables entering those literals (the workspace chainload adds SDK paths).
 set(_snow_upstream "${VCPKG_ROOT_DIR}/ports/crashpad")
-# Snow's Windows executables and OCR runtime use the static CRT.
-if(VCPKG_TARGET_IS_WINDOWS)
+# Snow's Windows executables and OCR runtime use the static CRT. A triplet may set
+# SNOW_TRIPLET_CRT to keep its own CRT (the dynamic-Qt CI build links
+# Crashpad into /MD binaries).
+if(VCPKG_TARGET_IS_WINDOWS AND NOT SNOW_TRIPLET_CRT)
     set(VCPKG_CRT_LINKAGE static)
 endif()
 file(READ "${_snow_upstream}/portfile.cmake" _snow_port)
@@ -35,8 +37,10 @@ set(_snow_escape [=[
             VCPKG_COMBINED_C_FLAGS_RELEASE VCPKG_COMBINED_CXX_FLAGS_RELEASE
             VCPKG_COMBINED_SHARED_LINKER_FLAGS_DEBUG VCPKG_COMBINED_SHARED_LINKER_FLAGS_RELEASE
             VCPKG_COMBINED_STATIC_LINKER_FLAGS_DEBUG VCPKG_COMBINED_STATIC_LINKER_FLAGS_RELEASE)
-        string(REPLACE "-MD" "-MT" ${_snow_flags} "${${_snow_flags}}")
-        string(REPLACE "/MD" "/MT" ${_snow_flags} "${${_snow_flags}}")
+        if(VCPKG_CRT_LINKAGE STREQUAL "static")
+            string(REPLACE "-MD" "-MT" ${_snow_flags} "${${_snow_flags}}")
+            string(REPLACE "/MD" "/MT" ${_snow_flags} "${${_snow_flags}}")
+        endif()
         string(REGEX REPLACE "[-/]GL([ ;]|$)" "/GL-\\1" ${_snow_flags} "${${_snow_flags}}")
         string(REPLACE "\\" "\\\\" ${_snow_flags} "${${_snow_flags}}")
         string(REPLACE "\"" "\\\"" ${_snow_flags} "${${_snow_flags}}")

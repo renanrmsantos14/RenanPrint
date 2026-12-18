@@ -1143,6 +1143,17 @@ int main(int argc, char* argv[]) {
                     attemptedRequests.at(3).action == Action::OpenAbout,
                 "unavailable results must preserve each notification's content and action");
 #endif
+        int copiedCaptureActivations = 0;
+        QObject::connect(&controller, &SystemTrayController::copiedCaptureActivated, &controller,
+                         [&] { ++copiedCaptureActivations; });
+        controller.showCaptureCopiedMessage();
+        requireBalloon(trayIcon, QStringLiteral("Screenshot copied"),
+                       QStringLiteral("Click to open it in the image editor."),
+                       QSystemTrayIcon::Information,
+                       "copied-capture notification invites opening the image editor");
+        clickNotification(controller, trayIcon, Action::OpenCopiedCapture);
+        require(copiedCaptureActivations == 1 && openedPaths.size() == 2 && aboutRequests == 1,
+                "clicking the copied-capture notification only requests the image editor");
         controller.showRecordingExportMessage(second);
         controller.setEnabled(false);
         controller.showRecordingExportMessage(first);
@@ -1151,19 +1162,19 @@ int main(int argc, char* argv[]) {
         notifications->activated(SystemNotificationService::Action::OpenRecording, first);
         notifications->activated(SystemNotificationService::Action::OpenRecording, second);
         QCoreApplication::processEvents();
-        require(notificationAttempts == 6,
+        require(notificationAttempts == 7,
                 "macOS notifications must remain independent of tray visibility");
         require(openedPaths == QStringList{first, second, first, second},
                 "hidden tray icons must not disable new or previously delivered native actions");
         controller.showCaptureMessage(QStringLiteral("Capture failed"), false);
         QCoreApplication::processEvents();
-        require(notificationAttempts == 7 &&
+        require(notificationAttempts == 8 &&
                     attemptedRequests.last().severity ==
                         snow_shot::platform::SystemNotificationSeverity::Error,
                 "capture failure feedback must also reach delivery with the tray hidden");
         controller.showRecordingExportMessage({});
         QCoreApplication::processEvents();
-        require(notificationAttempts == 7, "empty export paths must not create notifications");
+        require(notificationAttempts == 8, "empty export paths must not create notifications");
 #else
         require(openedPaths.size() == 2, "disabled legacy tray notifications cannot open files");
 #endif

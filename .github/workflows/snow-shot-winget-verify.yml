@@ -50,6 +50,7 @@ permissions:
 
 jobs:
   install:
+    if: github.repository_owner == 'mg-chao'
     runs-on: ${{ inputs.architecture == 'arm64' && 'windows-11-vs2026-arm' || 'windows-2025-vs2026' }}
     timeout-minutes: 25
     steps:

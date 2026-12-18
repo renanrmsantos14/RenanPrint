@@ -1,0 +1,261 @@
+name: RenanPrint Windows x64
+
+# Fast CI build of the RenanPrint fork. Dependencies (release-only dynamic vcpkg
+# tree + shared Qt) come prebuilt from the "deps-<key>" release produced by
+# renanprint-deps.yml; C++ uses Ninja + sccache and Cargo uses rust-cache.
+# Only the snow_shot application is built (no tests, benchmarks, Mini, LTO or
+# upstream packaging); the install tree is deployed with windeployqt and wrapped
+# in a small NSIS installer plus a portable zip.
+
+on:
+  push:
+    branches: [main, 'feat/**', 'fix/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renanprint-windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  BUILD_DIR: build/rp
+  VCPKG_DISABLE_METRICS: '1'
+  SCCACHE_GHA_ENABLED: 'true'
+  CARGO_INCREMENTAL: '0'
+  # CI artifacts are not debugged: no Rust debuginfo or thin LTO (faster builds, smaller cache).
+  CARGO_PROFILE_RELEASE_FAST_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_FAST_LTO: 'off'
+  # Long serial Cargo steps leave the C++ queue idle; keep the sccache server alive.
+  SCCACHE_IDLE_TIMEOUT: '0'
+
+jobs:
+  deps-key:
+    name: Resolve dependency bundle
+    runs-on: ubuntu-latest
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      exists: ${{ steps.key.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look up deps release
+        id: key
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $key = & ./.github/scripts/renanprint-deps-key.ps1
+          "key=$key" >> $env:GITHUB_OUTPUT
+          gh release view "deps-$key" --repo $env:GITHUB_REPOSITORY *> $null
+          "exists=$([int]($LASTEXITCODE -eq 0))" >> $env:GITHUB_OUTPUT
+          $global:LASTEXITCODE = 0
+          "Deps key: $key"
+
+  deps:
+    name: Build dependency bundle
+    needs: deps-key
+    if: needs.deps-key.outputs.exists != '1'
+    uses: ./.github/workflows/renanprint-deps.yml
+    permissions:
+      contents: write
+
+  build:
+    name: Build and package installer
+    needs: [deps-key, deps]
+    if: ${{ !cancelled() && needs.deps-key.result == 'success' && (needs.deps.result == 'success' || needs.deps.result == 'skipped') }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.collect.outputs.version }}
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Download dependency bundle
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ needs.deps-key.outputs.key }}
+        run: |
+          gh release download "deps-$env:KEY" --repo $env:GITHUB_REPOSITORY --pattern 'renanprint-deps-x64.7z' --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { throw "deps-$env:KEY bundle download failed ($LASTEXITCODE)" }
+          & 7z x -y -bso0 -bsp0 "-o$env:RUNNER_TEMP\deps" "$env:RUNNER_TEMP\renanprint-deps-x64.7z"
+          if ($LASTEXITCODE) { throw "7z failed ($LASTEXITCODE)" }
+          Remove-Item "$env:RUNNER_TEMP\renanprint-deps-x64.7z"
+          $qt = "$env:RUNNER_TEMP/deps/qt".Replace('\', '/')
+          "QT_ROOT_DIR=$qt" >> $env:GITHUB_ENV
+          "$qt/bin" >> $env:GITHUB_PATH
+      - name: Prepare toolchain
+        shell: pwsh
+        run: ./.github/scripts/renanprint-ci-toolchain.ps1 -Nsis
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      # rust-cache restored ~/.cargo but its target cleanup missed the per-triple
+      # release-fast dirs, so every run recompiled ~430 crates (~35 min serial).
+      # Keep the registry with rust-cache and the whole Cargo target dir with actions/cache.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: renanprint-x64
+          cache-targets: false
+          cache-on-failure: true
+      - name: Restore Cargo target dir
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.BUILD_DIR }}/cargo
+          key: renanprint-cargo-target-${{ hashFiles('**/Cargo.lock', 'scripts/build-toolchain.json') }}-${{ github.run_id }}
+          restore-keys: |
+            renanprint-cargo-target-${{ hashFiles('**/Cargo.lock', 'scripts/build-toolchain.json') }}-
+      - name: Bootstrap vcpkg and Rust toolchains
+        shell: pwsh
+        run: ./scripts/bootstrap.ps1 -Architecture x64 -VcpkgVariants Dynamic -SkipDependencyInstall -SkipVcpkgInstall -SkipQtValidation
+      - name: Configure
+        shell: pwsh
+        run: ./.github/scripts/renanprint-configure.ps1 -QtRoot $env:QT_ROOT_DIR -InstalledDir "$env:RUNNER_TEMP\deps\vcpkg"
+      - name: Build snow_shot
+        id: build
+        shell: pwsh
+        run: |
+          cmake --build $env:BUILD_DIR --parallel
+          if ($LASTEXITCODE) { throw "Build failed ($LASTEXITCODE)" }
+          sccache --show-stats
+      - name: Save Cargo target dir
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.BUILD_DIR }}/cargo
+          key: renanprint-cargo-target-${{ hashFiles('**/Cargo.lock', 'scripts/build-toolchain.json') }}-${{ github.run_id }}
+      - name: Install and deploy Qt (windeployqt)
+        shell: pwsh
+        run: |
+          # The upstream installer collects third-party licenses before install and
+          # expects the audited static-Qt license tree. The prebuilt Qt archives ship
+          # no license files, so provide Qt's LGPL-3.0 text in that layout.
+          $qtLicenses = Join-Path $env:QT_ROOT_DIR 'share/snow-apps/qt-licenses/qt'
+          New-Item -ItemType Directory -Force -Path $qtLicenses | Out-Null
+          Invoke-WebRequest https://www.gnu.org/licenses/lgpl-3.0.txt -OutFile (Join-Path $qtLicenses 'LGPL-3.0.txt')
+          Invoke-WebRequest https://www.gnu.org/licenses/gpl-3.0.txt -OutFile (Join-Path $qtLicenses 'GPL-3.0.txt')
+          $ffi = Join-Path $PWD 'snow_rust_ffi/Cargo.toml'
+          $ocr = Join-Path $PWD 'snow-crates/crates/snow-ocr-process/Cargo.toml'
+          $updater = Join-Path $PWD 'snow_shot/rust/snow-shot-updater/Cargo.toml'
+          $mcp = Join-Path $PWD 'snow_shot/rust/snow-shot-mcp/Cargo.toml'
+          # The collector reads cargo metadata --offline (dev-dependencies included),
+          # so fetch the full lock graph of each manifest first.
+          . ./scripts/snow-ocr-toolchain.ps1
+          foreach ($m in $ffi, $updater, $mcp) {
+            cargo fetch --locked --manifest-path $m; if ($LASTEXITCODE) { throw "cargo fetch failed for $m" }
+          }
+          cargo "+$(Get-SnowOcrToolchain)" fetch --locked --manifest-path $ocr
+          if ($LASTEXITCODE) { throw "cargo fetch failed for $ocr" }
+          ./scripts/collect-third-party-licenses.ps1 `
+            -Destination (Join-Path $PWD "$env:BUILD_DIR/snow_shot/third-party-licenses/third-party") `
+            -AllowedRoot $env:BUILD_DIR -VcpkgPrefix "$env:RUNNER_TEMP\deps\vcpkg\x64-windows" `
+            -QtPrefix $env:QT_ROOT_DIR `
+            -CargoManifest $ffi, $ocr, $mcp, $updater `
+            -CargoOptions @{ $ffi = @('--features', 'full'); $ocr = @('--no-default-features', '--features', 'crash-diagnostics,gpu') } `
+            -AntDesignNotice ant_design_qt/THIRD_PARTY_NOTICES.md -FallbackLicenseDirectory licenses
+          cmake --install $env:BUILD_DIR --component SnowShot --prefix stage
+          if ($LASTEXITCODE) { throw "Install failed ($LASTEXITCODE)" }
+          $exe = Get-ChildItem stage/bin -Filter '*.exe' | Where-Object Name -match '^snow[-_]shot\.exe$' | Select-Object -First 1
+          if (-not $exe) { throw 'snow_shot executable missing from the install tree.' }
+          if (-not (Test-Path stage/bin/Qt6Core.dll)) {
+            & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --no-translations --no-system-d3d-compiler $exe.FullName
+            if ($LASTEXITCODE) { throw "windeployqt failed ($LASTEXITCODE)" }
+          }
+          # The /MD build needs the MSVC runtime next to the executables (app-local deployment).
+          $crt = Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
+          if (-not $crt) { throw "MSVC CRT redist not found under $env:VCToolsRedistDir" }
+          Copy-Item "$($crt.FullName)\*.dll" stage/bin -Force
+          # Close the DLL import graph: windeployqt only knows Qt, so vcpkg DLLs that
+          # CMake did not install (e.g. tinyxml2) are copied from the dependency bundle.
+          # Anything still unresolved fails the job instead of shipping an app that
+          # exits with 0xC0000135 on start.
+          $bin = (Resolve-Path stage/bin).Path
+          $vcpkgBin = Join-Path $env:RUNNER_TEMP 'deps\vcpkg\x64-windows\bin'
+          $sys = Join-Path $env:SystemRoot 'System32'
+          $queue = [System.Collections.Queue]::new(@(Get-ChildItem stage -Recurse -File -Include *.exe, *.dll))
+          $seen = @{}
+          $missing = @()
+          while ($queue.Count) {
+            $f = $queue.Dequeue()
+            if ($seen[$f.FullName]) { continue }
+            $seen[$f.FullName] = $true
+            $deps = & dumpbin /nologo /dependents $f.FullName |
+              Where-Object { $_ -match '^\s+(\S+\.dll)\s*$' } | ForEach-Object { $Matches[1] }
+            foreach ($d in $deps) {
+              if ($d -match '^(api-ms-|ext-ms-)') { continue }
+              if ((Test-Path (Join-Path $bin $d)) -or (Test-Path (Join-Path $f.DirectoryName $d)) -or (Test-Path (Join-Path $sys $d))) { continue }
+              $src = Join-Path $vcpkgBin $d
+              if (Test-Path $src) {
+                Copy-Item $src $bin
+                "Deployed $d (needed by $($f.Name))"
+                $queue.Enqueue((Get-Item (Join-Path $bin $d)))
+              } elseif ($f.DirectoryName -eq $bin) {
+                $missing += "$d (needed by $($f.Name))"
+              } else {
+                "::warning::$d not found (optional plugin $($f.Name))"
+              }
+            }
+          }
+          if ($missing) { throw "Missing DLLs in the package:`n$($missing -join "`n")" }
+          Get-ChildItem stage -Recurse -File | Measure-Object Length -Sum |
+            ForEach-Object { "{0} files, {1:N0} MB" -f $_.Count, ($_.Sum / 1MB) }
+      - name: Package installer and portable zip
+        id: collect
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem stage/bin -Filter '*.exe' | Where-Object Name -match '^snow[-_]shot\.exe$' | Select-Object -First 1
+          $version = $exe.VersionInfo.ProductVersion
+          if ($version -notmatch '^\d+\.\d+\.\d+') { $version = '0.0.0' } else { $version = $Matches[0] }
+          $out = New-Item -ItemType Directory -Force -Path dist
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) { $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+          & $makensis /V2 "/DVERSION=$version" "/DSTAGE=$PWD\stage" "/DEXE=$($exe.Name)" `
+            "/DOUTFILE=$($out.FullName)\RenanPrint-$version-x64-setup.exe" .github/renanprint/installer.nsi
+          if ($LASTEXITCODE) { throw "makensis failed ($LASTEXITCODE)" }
+          Compress-Archive -Path stage/* -DestinationPath "$($out.FullName)/RenanPrint-$version-x64-portable.zip"
+          Get-ChildItem $out -File | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content "$($out.FullName)/SHA256SUMS.txt"
+          Get-ChildItem $out | Format-Table Name, Length
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: renanprint-windows-x64
+          path: dist/*
+          if-no-files-found: error
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: renanprint-build-logs
+          path: |
+            build/rp/CMakeFiles/*.log
+          if-no-files-found: ignore
+
+  release:
+    name: GitHub Release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: renanprint-windows-x64
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          tag="renanprint-v${VERSION}-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "RenanPrint ${VERSION} (build ${GITHUB_RUN_NUMBER})" \
+            --notes "Instalador Windows x64 gerado automaticamente a partir de ${GITHUB_SHA}."

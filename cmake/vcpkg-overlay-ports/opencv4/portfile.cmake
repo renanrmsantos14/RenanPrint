@@ -5,8 +5,11 @@ if(VCPKG_TARGET_IS_WINDOWS)
     # Snow Shot links the static Qt kit and therefore uses the static CRT even
     # in its debug preset. OpenCV is linked into that executable directly, so
     # the library must match the static CRT or every std::string/std::vector
-    # returned by the decoders would cross CRT heap boundaries.
-    set(VCPKG_CRT_LINKAGE static)
+    # returned by the decoders would cross CRT heap boundaries. A triplet that
+    # sets SNOW_TRIPLET_CRT (dynamic-Qt CI build, /MD) keeps its own CRT.
+    if(NOT SNOW_TRIPLET_CRT)
+        set(VCPKG_CRT_LINKAGE static)
+    endif()
 endif()
 
 # fix to get version from eigen after v3.4.0

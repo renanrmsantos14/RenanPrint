@@ -957,6 +957,14 @@
             <translation>捕获</translation>
         </message>
         <message>
+            <source>Click to open it in the image editor.</source>
+            <translation>点击在图片编辑器中打开。</translation>
+        </message>
+        <message>
+            <source>Screenshot copied</source>
+            <translation>截图已复制</translation>
+        </message>
+        <message>
             <source>Update</source>
             <translation>更新</translation>
         </message>
