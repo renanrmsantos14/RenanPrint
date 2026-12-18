@@ -940,6 +940,13 @@
         </message>
     </context>
     <context>
+        <name>snow_shot::presentation::CopiedCaptureNotice</name>
+        <message>
+            <source>Screenshot copied — click to edit</source>
+            <translation>Снимок скопирован — нажмите, чтобы изменить</translation>
+        </message>
+    </context>
+    <context>
         <name>snow_shot::presentation::RadialMenuPopup</name>
         <message>
             <source>Cancel</source>
@@ -955,14 +962,6 @@
         <message>
             <source>Capture</source>
             <translation>Захват</translation>
-        </message>
-        <message>
-            <source>Click to open it in the image editor.</source>
-            <translation>Нажмите, чтобы открыть в редакторе изображений.</translation>
-        </message>
-        <message>
-            <source>Screenshot copied</source>
-            <translation>Снимок скопирован</translation>
         </message>
         <message>
             <source>Update</source>

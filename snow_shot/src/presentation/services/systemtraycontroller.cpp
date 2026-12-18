@@ -131,7 +131,7 @@ QString normalizedClickAction(const QString& action, const char* defaultAction) 
 
 // QSystemTrayIcon only reports that some balloon was clicked. macOS uses a native
 // notification payload instead, because multiple delivered notifications coexist.
-enum class BalloonKind { None, Capture, Warning, Update, RecordingExport, CaptureCopied };
+enum class BalloonKind { None, Capture, Warning, Update, RecordingExport };
 
 class TrayImageCache final {
   public:
@@ -430,8 +430,6 @@ class SystemTrayController::Impl {
                                  activateMessage(BalloonKind::Update, {});
                              else if (action == NotificationService::Action::OpenRecording)
                                  activateMessage(BalloonKind::RecordingExport, path);
-                             else if (action == NotificationService::Action::OpenCopiedCapture)
-                                 activateMessage(BalloonKind::CaptureCopied, {});
                          });
         platform::SystemNotificationDelivery delivery =
             [native = notifications.get()](const platform::SystemNotificationRequest& request,
@@ -580,8 +578,6 @@ class SystemTrayController::Impl {
         } else if (kind == BalloonKind::RecordingExport) {
             const QString path = filePath;
             emit q.openRecordingFileRequested(path);
-        } else if (kind == BalloonKind::CaptureCopied) {
-            emit q.copiedCaptureActivated();
         }
     }
 
@@ -604,7 +600,6 @@ class SystemTrayController::Impl {
         using Action = platform::SystemNotificationAction;
         const Action action = kind == BalloonKind::Update            ? Action::OpenAbout
                               : kind == BalloonKind::RecordingExport ? Action::OpenRecording
-                              : kind == BalloonKind::CaptureCopied   ? Action::OpenCopiedCapture
                                                                      : Action::None;
         const auto severity =
             icon == QSystemTrayIcon::Critical  ? platform::SystemNotificationSeverity::Error
@@ -1012,11 +1007,6 @@ void SystemTrayController::showRecordingExportMessage(const QString& path) {
     const QString absolutePath = QFileInfo(path).absoluteFilePath();
     m_impl->showBalloon(tr("Video export completed"), QDir::toNativeSeparators(absolutePath),
                         QSystemTrayIcon::Information, BalloonKind::RecordingExport, absolutePath);
-}
-
-void SystemTrayController::showCaptureCopiedMessage() {
-    m_impl->showBalloon(tr("Screenshot copied"), tr("Click to open it in the image editor."),
-                        QSystemTrayIcon::Information, BalloonKind::CaptureCopied);
 }
 
 void SystemTrayController::setEnabled(bool enabled) {

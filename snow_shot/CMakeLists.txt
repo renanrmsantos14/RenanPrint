@@ -1869,6 +1869,7 @@ set(PROJECT_HEADERS
     include/snow_shot/presentation/screenshotcontroller.h
     include/snow_shot/presentation/screenshotdialogowner.h
     include/snow_shot/presentation/screenshotshortcutexitconfirmation.h
+    include/snow_shot/presentation/copiedcapturenotice.h
     include/snow_shot/presentation/windowgroupswitchercontroller.h
     include/snow_shot/presentation/windowgroupswitcherpopup.h
     include/snow_shot/presentation/pinnedwindowgroupmanager.h
@@ -2174,6 +2175,7 @@ set(PROJECT_CXX_SOURCES
     src/presentation/pinned/screenshotpintoperfinstrumentation.cpp
     src/presentation/services/screenshotpresentationservices.cpp
     src/presentation/services/screenshotpresentationframescheduler.cpp
+    src/presentation/components/copiedcapturenotice.cpp
     src/presentation/services/windowgroupswitchercontroller.cpp
     src/presentation/components/windowgroupswitcherpopup.cpp
     src/presentation/services/pinnedwindowgroupmanager.cpp
@@ -4248,6 +4250,25 @@ if(SNOW_SHOT_BUILD_TESTS)
         set_tests_properties(snow-shot-radial-menu-native-tests PROPERTIES LABELS interactive RUN_SERIAL TRUE
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endif()
+
+    add_executable(snow-shot-copied-capture-notice-tests
+        tests/copied_capture_notice_tests.cpp
+        include/snow_shot/presentation/copiedcapturenotice.h
+        include/snow_shot/presentation/styles/thememanager.h
+        src/presentation/components/copiedcapturenotice.cpp
+        src/presentation/styles/thememanager.cpp
+        src/presentation/styles/themecolorscheme.cpp)
+    target_include_directories(snow-shot-copied-capture-notice-tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(snow-shot-copied-capture-notice-tests PRIVATE
+        snow_shot_storage ant_design_qt Qt6::Widgets)
+    snow_shot_import_offscreen_platform(snow-shot-copied-capture-notice-tests)
+    add_test(NAME snow-shot-copied-capture-notice-tests
+        COMMAND snow-shot-copied-capture-notice-tests)
+    set_tests_properties(snow-shot-copied-capture-notice-tests PROPERTIES
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
+        LABELS unit)
 
     add_executable(snow-shot-window-group-switcher-tests
         tests/window_group_switcher_tests.cpp

@@ -110,7 +110,7 @@ class ScreenshotController : public QObject {
     using ImageEditingPresenter = std::function<bool(QImage, std::function<void(bool)>)>;
     void setImageEditingPresenter(ImageEditingPresenter presenter);
     // RenanPrint: announces a successful silent copy with the copied image. Returning true
-    // replaces the in-app confirmation with the notifier's own (system) notification.
+    // replaces the in-app confirmation with the notifier's own clickable notice.
     using SilentCopyNotifier = std::function<bool(QImage)>;
     void setSilentCopyNotifier(SilentCopyNotifier notifier);
     void setRecordingPermissionCheck(std::function<bool(bool, bool, bool, bool)> check);
